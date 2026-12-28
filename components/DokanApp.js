@@ -212,8 +212,7 @@ function StoreView({ state, store, cart, setCart, act }) {
   const reviews = state.reviews.filter((r) => r.storeId === store.id);
   const avg = reviews.length ? (reviews.reduce((a, r) => a + r.rating, 0) / reviews.length).toFixed(1) : null;
   const offers = products.filter((p) => p.comparePrice > p.price).sort((a, b) => (b.comparePrice - b.price) - (a.comparePrice - a.price));
-  const orderCounts = {};
-  state.orders.filter((o) => o.storeId === store.id).forEach((o) => o.items.forEach((i) => { orderCounts[i.productId] = (orderCounts[i.productId] || 0) + i.qty; }));
+  const orderCounts = state.popular || {};
   const popular = [...products].sort((a, b) => (orderCounts[b.id] || 0) - (orderCounts[a.id] || 0)).filter((p) => orderCounts[p.id]).slice(0, 4);
   const [checkout, setCheckout] = useState({ customerName: '', customerPhone: '', address: '', paymentMethod: 'cod', couponCode: '' });
   const [coupon, setCoupon] = useState(null);
@@ -226,7 +225,7 @@ function StoreView({ state, store, cart, setCart, act }) {
   const subtotal = cartItems.reduce((s, x) => s + x.p.price * x.qty, 0);
   const discount = coupon ? (coupon.type === 'percent' ? Math.round(subtotal * coupon.value / 100) : Math.min(coupon.value, subtotal)) : 0;
   const total = subtotal - discount + (store.settings.deliveryFee || 0);
-  const add = (id, d) => setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + d) }));
+  const add = (id, d) => setCart((c) => { const p = products.find((x) => x.id === id); const cap = p?.stock != null ? p.stock : 999; return { ...c, [id]: Math.min(cap, Math.max(0, (c[id] || 0) + d)) }; });
   const suggestions = products.filter((p) => !cart[p.id]).slice(0, 3);
 
   const productCard = (p) => (
@@ -346,6 +345,7 @@ function Track() {
       {order.shipment.carrier && <p>شركة الشحن: {order.shipment.carrier} · رقم التتبع: {order.shipment.trackingNumber}</p>}
       {order.shipment.trackingUrl && <p><a href={order.shipment.trackingUrl} target="_blank" rel="noreferrer">تتبع على موقع شركة الشحن</a></p>}
       {order.shipment.expected && <p>التوصيل المتوقع: {order.shipment.expected}</p>}
+      {order.shipment.events?.length > 0 && <><h4>سجل تحديثات الشحنة</h4><ul>{order.shipment.events.map((e, i) => <li key={i}>{ORDER_STATUS[e.status] || e.status} — {new Date(e.at).toLocaleString('ar-EG')}</li>)}</ul></>}
       <p>الإجمالي: {money(order.total)}</p></div>}
   </section>;
 }
@@ -382,6 +382,7 @@ function Pricing({ state, myStore, act, goCreate }) {
     </div>
     {myStore && <article className="card"><h2>رابط متجرك ورابط الدعوة</h2>
       <p>رابط متجرك: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ الرابط الكامل</button></p>
+      <p>دعواتك: <strong>{state.referrals.filter((r) => r.inviterStoreId === myStore.id).length}</strong> تاجر سجل من رابطك · كسبت شهر برو مجاني <strong>{state.referrals.filter((r) => r.inviterStoreId === myStore.id && r.rewarded).length}</strong> مرة</p>
       <p>ادعُ تاجر تاني: اللي يسجل من رابطك ياخد أول شهر برو بـ75 بدل 149، وانت تكسب 30 يوم برو مجانًا أول ما يدفع.</p>
       <p><a href={joinUrl}>{joinUrl}</a> <button onClick={() => navigator.clipboard.writeText(joinUrl)}>نسخ رابط الدعوة</button>{' '}
         <a target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`اعمل متجرك على دكان من رابطي وخد أول شهر برو بـ75 بدل 149: ${joinUrl}`)}`}>ابعت واتساب</a></p>
@@ -402,6 +403,7 @@ function Admin({ state, store, act, newOrders }) {
   const [period, setPeriod] = useState(30);
   const [postText, setPostText] = useState('');
   const [postWhen, setPostWhen] = useState('');
+  const [postProductId, setPostProductId] = useState('');
   const storeUrl = `${location.origin}/s/${store.handle}`;
 
   const report = useMemo(() => {
@@ -412,7 +414,13 @@ function Admin({ state, store, act, newOrders }) {
     const byPay = {};
     orders.forEach((o) => { byPay[o.paymentMethod] = (byPay[o.paymentMethod] || 0) + (o.paid ? o.total : 0); });
     const unpaid = orders.filter((o) => !o.paid && o.status !== 'cancelled').reduce((s, o) => s + o.total, 0);
-    return { sales, cost, profit: sales - cost, byPay, unpaid, count: os.length };
+    const days = [...Array(14)].map((_, i) => { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (13 - i));
+      const dayOrders = orders.filter((o) => o.status === 'delivered' && new Date(o.createdAt) >= d && new Date(o.createdAt) < new Date(d.getTime() + 864e5));
+      return { label: d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'numeric' }), profit: dayOrders.reduce((s2, o) => s2 + o.total - o.items.reduce((a, i) => a + (i.cost || 0) * i.qty, 0), 0) }; });
+    const topMap = {};
+    os.forEach((o) => o.items.forEach((i) => { topMap[i.name] = topMap[i.name] || { name: i.name, sales: 0, profit: 0 }; topMap[i.name].sales += i.price * i.qty; topMap[i.name].profit += (i.price - (i.cost || 0)) * i.qty; }));
+    const top = Object.values(topMap).sort((a, b) => b.profit - a.profit).slice(0, 5);
+    return { sales, cost, profit: sales - cost, byPay, unpaid, count: os.length, days, top };
   }, [orders, period]);
 
   const exportCsv = () => {
@@ -424,7 +432,7 @@ function Admin({ state, store, act, newOrders }) {
   };
 
   const genPost = (type) => {
-    const p = products[0];
+    const p = products.find((x) => x.id === postProductId) || products[0];
     const texts = {
       offer: p ? `عرض من ${store.name} 🔥\n${p.name} بـ${money(p.price)}${p.comparePrice ? ` بدل ${money(p.comparePrice)}` : ''}\nاطلب من هنا: ${storeUrl}\nأو واتساب: ${store.whatsapp}` : '',
       new: p ? `جديد عند ${store.name} ✨\n${p.name} — ${money(p.price)}\nشوفه واطلب: ${storeUrl}` : '',
@@ -459,7 +467,9 @@ function Admin({ state, store, act, newOrders }) {
         <label>سعر التكلفة (ليك بس)<input type="number" value={product.cost} onChange={(e) => setProduct({ ...product, cost: e.target.value })} /></label>
         <label>الكمية بالمخزون<input type="number" value={product.stock ?? ''} onChange={(e) => setProduct({ ...product, stock: e.target.value })} /></label>
         <label>التصنيف<input value={product.category} onChange={(e) => setProduct({ ...product, category: e.target.value })} /></label>
-        <label>رابط صورة<input dir="ltr" value={product.image} onChange={(e) => setProduct({ ...product, image: e.target.value })} /></label>
+        <label>صورة من الموبايل<input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); const scale = Math.min(1, 800 / img.width); c.width = img.width * scale; c.height = img.height * scale; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); setProduct((p) => ({ ...p, image: c.toDataURL('image/jpeg', 0.82) })); URL.revokeObjectURL(img.src); }; img.src = URL.createObjectURL(f); }} /></label>
+        <label>أو رابط صورة<input dir="ltr" value={product.image?.startsWith('data:') ? '' : product.image} placeholder={product.image?.startsWith('data:') ? 'صورة مرفوعة من الموبايل ✓' : ''} onChange={(e) => setProduct({ ...product, image: e.target.value })} /></label>
+        {product.image && <img src={product.image} alt="معاينة" style={{ maxWidth: 120, borderRadius: 10 }} />}
         <label>الوصف<input value={product.description} onChange={(e) => setProduct({ ...product, description: e.target.value })} /></label>
       </div>
       <button className="primary">حفظ المنتج</button>
@@ -491,6 +501,10 @@ function Admin({ state, store, act, newOrders }) {
         <div className="chips">{[[1, 'النهاردة'], [7, '7 أيام'], [30, '30 يوم'], [0, 'الكل']].map(([d, l]) => <button key={d} className={period === d ? 'chip active' : 'chip'} onClick={() => setPeriod(d)}>{l}</button>)}</div>
         <p>طلبات مسلّمة: {report.count} · مبيعات: {money(report.sales)} · تكلفة: {money(report.cost)} · <strong>صافي ربح: {money(report.profit)}</strong></p>
         <p>لسه ما اتحصلش: {money(report.unpaid)}</p>
+        <p>التحصيل حسب طريقة الدفع: عند الاستلام {money(report.byPay.cod)} · فودافون كاش {money(report.byPay.vodafone)} · إنستاباي {money(report.byPay.instapay)}</p>
+        <h3>ربح آخر 14 يوم</h3>
+        <div className="chart">{report.days.map((d, i) => { const max = Math.max(1, ...report.days.map((x) => x.profit)); return <div key={i} className="bar-wrap" title={`${d.label}: ${money(d.profit)}`}><div className="bar" style={{ height: `${Math.max(3, d.profit / max * 100)}%` }} /><small>{d.label}</small></div>; })}</div>
+        {report.top.length > 0 && <><h3>أعلى المنتجات ربحًا</h3>{report.top.map((t) => <p key={t.name}>{t.name} — مبيعات {money(t.sales)} · ربح {money(t.profit)}</p>)}</>}
       </> : <p className="muted">اشترك في برو عشان تشوف صافي الربح والمبيعات والتكلفة.</p>}
     </div>
 
@@ -515,6 +529,7 @@ function Admin({ state, store, act, newOrders }) {
         <button className="chip" onClick={() => genPost('intro')}>تعريف بالمتجر</button>
         <button className="chip" onClick={() => genPost('reviews')}>تقييمات العملاء</button>
       </div>
+      {products.length > 0 && <label>المنتج في المنشور<select value={postProductId} onChange={(e) => setPostProductId(e.target.value)}><option value="">أول منتج</option>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
       <textarea rows={5} value={postText} onChange={(e) => setPostText(e.target.value)} placeholder="اختار نوع المنشور وهيتولد هنا، وعدّله براحتك" />
       <div className="row">
         <button onClick={() => navigator.clipboard.writeText(postText)}>نسخ</button>
@@ -531,7 +546,7 @@ function Admin({ state, store, act, newOrders }) {
     </div>
 
     {reviews.length > 0 && <div className="card"><h2>التقييمات</h2>
-      {reviews.map((r) => <p key={r.id}>{'★'.repeat(r.rating)} {r.comment} — {r.customerName} <button onClick={() => act('hideReview', { id: r.id })}>إخفاء</button></p>)}
+      {reviews.map((r) => <p key={r.id}>{'★'.repeat(r.rating)} {r.comment} — {r.customerName} <button onClick={() => act('hideReview', { id: r.id })}>إخفاء</button> <button onClick={() => act('deleteReview', { id: r.id })}>حذف</button></p>)}
     </div>}
     <button className="link" onClick={() => { localStorage.removeItem('dokan-token'); localStorage.removeItem('dokan-my-handle'); location.href = '/'; }}>تسجيل خروج</button>
   </section>;
@@ -593,7 +608,8 @@ function OwnerPanel({ state, act, isOwner, onAuth }) {
       })}
       <h3>كل المتاجر ({state.stores.length}) · دعوات: {state.referrals.length}</h3>
       {state.stores.map((s) => <p key={s.id}>{s.name} (/{s.handle}) — {s.pro ? 'برو' : 'مجاني'}
-        {' '}<button onClick={() => act('setPlan', { storeId: s.id, plan: s.pro ? 'free' : 'pro' })}>{s.pro ? 'إلغاء برو' : 'تفعيل برو'}</button></p>)}
+        {' '}<button onClick={() => act('setPlan', { storeId: s.id, plan: s.pro ? 'free' : 'pro' })}>{s.pro ? 'إلغاء برو' : 'تفعيل برو'}</button>
+        {' '}<button onClick={() => { const np = prompt(`رقم سري جديد لمتجر ${s.name} (4 أرقام على الأقل)`); if (np) act('resetSellerPin', { storeId: s.id, newPin: np }); }}>إعادة تعيين الرقم السري</button></p>)}
       <button className="link" onClick={() => { localStorage.removeItem('dokan-token'); localStorage.removeItem('dokan-role'); location.reload(); }}>خروج صاحب المنصة</button>
     </>}
   </section>;
