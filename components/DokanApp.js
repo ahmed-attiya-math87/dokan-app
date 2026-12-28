@@ -16,7 +16,7 @@ async function api(action, payload = {}, token) {
   return data;
 }
 
-export default function DokanApp({ initialHandle = null, joinRef = null }) {
+export default function DokanApp({ initialHandle = null, joinRef = null, affiliateRef = null }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -128,7 +128,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
       {tab === 'pricing' && <><Pricing state={state} myStore={myStore} act={act} goCreate={() => setTab('create')} /><OwnerPanel state={state} act={act} isOwner={isOwner} onAuth={() => setAuthTick((t) => t + 1)} /></>}
       {tab === 'track' && <Track />}
       {tab === 'store' && store && (
-        <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} />
+        <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} affiliateRef={affiliateRef} />
       )}
       {tab === 'store' && !store && <p className="alert">المتجر ده مش موجود. <a href="/">ارجع للمتاجر</a></p>}
       {tab === 'admin' && (
@@ -207,7 +207,15 @@ function SellerLogin({ act, onDone }) {
   );
 }
 
-function StoreView({ state, store, cart, setCart, act }) {
+function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
+  const [refCode, setRefCode] = useState('');
+  useEffect(() => {
+    const fromUrl = affiliateRef || new URLSearchParams(location.search).get('ref') || '';
+    const key = `dokan-ref-${store.handle}`;
+    if (fromUrl) { localStorage.setItem(key, fromUrl.toLowerCase()); setRefCode(fromUrl.toLowerCase()); }
+    else setRefCode(localStorage.getItem(key) || '');
+  }, [affiliateRef, store.handle]);
+  const marketer = (state.marketers || []).find((m) => m.storeId === store.id && m.code === refCode && m.active !== false);
   const products = state.products.filter((p) => p.storeId === store.id && p.active !== false);
   const reviews = state.reviews.filter((r) => r.storeId === store.id);
   const avg = reviews.length ? (reviews.reduce((a, r) => a + r.rating, 0) / reviews.length).toFixed(1) : null;
@@ -248,7 +256,7 @@ function StoreView({ state, store, cart, setCart, act }) {
   );
 
   if (done) {
-    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\nالإجمالي عند الاستلام: ${money(done.total)}\nالاسم: ${checkout.customerName}\nالعنوان: ${checkout.address}\nالدفع: ${{ cod: 'عند الاستلام', vodafone: 'فودافون كاش', instapay: 'إنستاباي' }[checkout.paymentMethod]}`);
+    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\nالإجمالي عند الاستلام: ${money(done.total)}\nالاسم: ${checkout.customerName}\nالعنوان: ${checkout.address}\nالدفع: ${{ cod: 'عند الاستلام', vodafone: 'فودافون كاش', instapay: 'إنستاباي' }[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
     return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
       <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
       <p>الإجمالي: {money(done.total)}</p>
@@ -265,6 +273,7 @@ function StoreView({ state, store, cart, setCart, act }) {
           <p className="chips"><span>✓ دفع عند الاستلام</span><span>✓ توصيل {money(store.settings.deliveryFee)}</span><span>✓ طلب واتساب</span>{avg && <span>★ {avg} ({reviews.length} تقييم)</span>}</p>
         </div>
       </div>
+      {marketer && <p className="notice">🤝 انت بتتسوق عن طريق المسوّق <strong>{marketer.name}</strong> — طلبك هيتسجل باسمه.</p>}
       <input className="search" placeholder="دوّر على منتج…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="chips">{cats.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{c}</button>)}</div>
       {offers.length > 0 && <><div className="section-head"><h2>عروض المتجر</h2><span className="tag">خصومات</span></div><div className="offers-strip">{offers.map(productCard)}</div></>}
@@ -276,7 +285,7 @@ function StoreView({ state, store, cart, setCart, act }) {
       {cartItems.length > 0 && (
         <form className="card" id="checkout" onSubmit={async (e) => {
           e.preventDefault();
-          const d = await act('placeOrder', { handle: store.handle, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => null);
+          const d = await act('placeOrder', { handle: store.handle, ref: marketer ? refCode : undefined, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => null);
           if (d) setDone(d.order);
         }}>
           <h2>السلة وإتمام الطلب</h2>
@@ -396,9 +405,11 @@ function Admin({ state, store, act, newOrders }) {
   const coupons = state.coupons.filter((c) => c.storeId === store.id);
   const reviews = state.reviews.filter((r) => r.storeId === store.id);
   const posts = state.marketingPosts.filter((m) => m.storeId === store.id);
+  const marketers = (state.marketers || []).filter((m) => m.storeId === store.id);
   const low = products.filter((p) => p.stock != null && p.stock <= (p.lowStockAt || 5));
-  const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '' });
-  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay });
+  const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' });
+  const [marketerForm, setMarketerForm] = useState({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' });
+  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '' });
   const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
   const [period, setPeriod] = useState(30);
   const [postText, setPostText] = useState('');
@@ -424,8 +435,8 @@ function Admin({ state, store, act, newOrders }) {
   }, [orders, period]);
 
   const exportCsv = () => {
-    const rows = [['رقم الطلب', 'العميل', 'الموبايل', 'العنوان', 'الإجمالي', 'الدفع', 'مدفوع', 'الحالة', 'التاريخ'],
-      ...orders.map((o) => [o.number, o.customerName, o.customerPhone, o.address, o.total, o.paymentMethod, o.paid ? 'نعم' : 'لا', ORDER_STATUS[o.status], o.createdAt])];
+    const rows = [['رقم الطلب', 'العميل', 'الموبايل', 'العنوان', 'الإجمالي', 'الدفع', 'مدفوع', 'الحالة', 'التاريخ', 'المسوّق', 'العمولة', 'العمولة اتدفعت'],
+      ...orders.map((o) => [o.number, o.customerName, o.customerPhone, o.address, o.total, o.paymentMethod, o.paid ? 'نعم' : 'لا', ORDER_STATUS[o.status], o.createdAt, o.affiliate?.name || '', o.affiliate?.commission || 0, o.affiliate ? (o.affiliate.paid ? 'نعم' : 'لا') : ''])];
     const csv = '\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'orders.csv'; a.click();
@@ -458,13 +469,14 @@ function Admin({ state, store, act, newOrders }) {
       {store.pro && orders.length > 0 && <button onClick={exportCsv}>تصدير الطلبات إكسل (CSV)</button>}
     </div>
 
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveProduct', product).catch(() => {}); setProduct({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '' }); }}>
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveProduct', product).catch(() => {}); setProduct({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' }); }}>
       <h2>{product.id ? 'تعديل منتج' : 'إضافة منتج'}</h2>
       <div className="grid form-grid">
         <label>الاسم<input required value={product.name} onChange={(e) => setProduct({ ...product, name: e.target.value })} /></label>
         <label>السعر<input required type="number" value={product.price} onChange={(e) => setProduct({ ...product, price: e.target.value })} /></label>
         <label>السعر قبل الخصم<input type="number" value={product.comparePrice || ''} onChange={(e) => setProduct({ ...product, comparePrice: e.target.value })} /></label>
         <label>سعر التكلفة (ليك بس)<input type="number" value={product.cost} onChange={(e) => setProduct({ ...product, cost: e.target.value })} /></label>
+        <label>عمولة المسوّق للمنتج ده (اختياري — بتتقدّم على عمولة المتجر)<span className="row"><select value={product.commissionType || 'percent'} onChange={(e) => setProduct({ ...product, commissionType: e.target.value })}><option value="percent">نسبة %</option><option value="amount">جنيه/قطعة</option></select><input type="number" placeholder="0 = عمولة المتجر" value={product.commissionValue ?? ''} onChange={(e) => setProduct({ ...product, commissionValue: e.target.value })} /></span></label>
         <label>الكمية بالمخزون<input type="number" value={product.stock ?? ''} onChange={(e) => setProduct({ ...product, stock: e.target.value })} /></label>
         <label>التصنيف<input value={product.category} onChange={(e) => setProduct({ ...product, category: e.target.value })} /></label>
         <label>صورة من الموبايل<input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); const scale = Math.min(1, 800 / img.width); c.width = img.width * scale; c.height = img.height * scale; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); setProduct((p) => ({ ...p, image: c.toDataURL('image/jpeg', 0.82) })); URL.revokeObjectURL(img.src); }; img.src = URL.createObjectURL(f); }} /></label>
@@ -492,9 +504,46 @@ function Admin({ state, store, act, newOrders }) {
         <label>رقم فودافون كاش<input value={settings.vodafone} onChange={(e) => setSettings({ ...settings, vodafone: e.target.value })} /></label>
         <label>حساب إنستاباي<input value={settings.instapay} onChange={(e) => setSettings({ ...settings, instapay: e.target.value })} /></label>
         <label>وصف المتجر<input value={settings.description} onChange={(e) => setSettings({ ...settings, description: e.target.value })} /></label>
+        <label>عمولة المسوّقين الافتراضية للمتجر<span className="row"><select value={settings.affiliateCommissionType} onChange={(e) => setSettings({ ...settings, affiliateCommissionType: e.target.value })}><option value="percent">نسبة % من قيمة الطلب</option><option value="amount">جنيه ثابت/طلب</option></select><input type="number" placeholder="مثال 10" value={settings.affiliateCommissionValue} onChange={(e) => setSettings({ ...settings, affiliateCommissionValue: e.target.value })} /></span></label>
       </div>
       <button className="primary">حفظ</button>
     </form>
+
+    <div className="card"><h2>🤝 المسوّقون والعمولات</h2>
+      <p className="muted">كل مسوّق له رابط خاص <span dir="ltr">/s/{store.handle}?ref=code</span> — أي طلب ييجي منه بيتسجل باسمه وعمولته بتتحسب تلقائيًا (عمولة المنتج أولًا، بعدين عمولة المسوّق، بعدين عمولة المتجر الافتراضية من بيانات المتجر). العمولة بتستحق بعد تسليم الطلب، وانت بتدفعها للمسوّق بنفسك وتعلّمها مدفوعة هنا.</p>
+      {(() => { const aff = orders.filter((o) => o.affiliate); const owed = aff.filter((o) => o.status === 'delivered' && !o.affiliate.paid).reduce((a,o)=>a+o.affiliate.commission,0);
+        return <p>طلبات عن طريق مسوّقين: <strong>{aff.length}</strong> · مبيعاتهم: <strong>{money(aff.filter(o=>!['cancelled','returned'].includes(o.status)).reduce((a,o)=>a+o.total,0))}</strong> · عمولات مستحقة (مسلّمة ولسه ما اتدفعتش): <strong>{money(owed)}</strong></p>; })()}
+      {marketers.map((m) => { const mine = orders.filter((o) => o.affiliate?.marketerId === m.id);
+        const valid = mine.filter((o) => !['cancelled','returned'].includes(o.status));
+        const owed = mine.filter((o) => o.status === 'delivered' && !o.affiliate.paid).reduce((a,o)=>a+o.affiliate.commission,0);
+        const pending = mine.filter((o) => o.status !== 'delivered' && !['cancelled','returned'].includes(o.status) && !o.affiliate.paid).reduce((a,o)=>a+o.affiliate.commission,0);
+        const paidSum = mine.filter((o) => o.affiliate.paid).reduce((a,o)=>a+o.affiliate.commission,0);
+        const link = `${location.origin}/s/${store.handle}?ref=${m.code}`;
+        return <article key={m.id} className="order">
+          <p><strong>{m.name}</strong> {m.phone ? `· ${m.phone}` : ''} · عمولته: {m.commissionValue > 0 ? (m.commissionType === 'amount' ? `${money(m.commissionValue)}/طلب` : `${m.commissionValue}٪`) : 'عمولة المتجر الافتراضية'} {m.active === false && <span className="alert-inline">موقوف</span>}</p>
+          <p>طلبات: {mine.length} · مبيعات: {money(valid.reduce((a,o)=>a+o.total,0))} · مستحق دلوقتي: <strong>{money(owed)}</strong> · جاري (لسه ما اتسلّمش): {money(pending)} · اتدفع قبل كده: {money(paidSum)}</p>
+          <p dir="ltr" style={{textAlign:'left'}}>{link}</p>
+          <div className="row">
+            <button onClick={() => navigator.clipboard.writeText(link)}>نسخ رابط المسوّق</button>
+            <a target="_blank" rel="noreferrer" href={`https://wa.me/${m.phone || ''}?text=${encodeURIComponent(`ده رابطك الخاص لبيع منتجات ${store.name}، أي طلب ييجي منه عمولتك بتتسجل باسمك: ${link}`)}`}>ابعتله الرابط واتساب</a>
+            {owed > 0 && <button className="primary" onClick={async () => { if (confirm(`تعليم عمولات ${m.name} المستحقة (${money(owed)}) كمدفوعة؟`)) await act('markCommissionPaid', { marketerId: m.id }).catch(()=>{}); }}>علّم المستحق مدفوع ({money(owed)})</button>}
+            <button onClick={() => setMarketerForm(m)}>تعديل</button>
+            <button onClick={() => act('saveMarketer', { ...m, active: m.active === false })}>{m.active === false ? 'تشغيل' : 'إيقاف'}</button>
+            <button onClick={async () => { if (confirm(`حذف المسوّق ${m.name}؟ طلباته وعمولاته القديمة هتفضل مسجلة.`)) await act('deleteMarketer', { id: m.id }).catch(()=>{}); }}>حذف</button>
+          </div>
+        </article>; })}
+      <form onSubmit={async (e) => { e.preventDefault(); const d = await act('saveMarketer', marketerForm).catch(() => null); if (d) setMarketerForm({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' }); }}>
+        <h3>{marketerForm.id ? 'تعديل مسوّق' : 'إضافة مسوّق'}</h3>
+        <div className="grid form-grid">
+          <label>اسم المسوّق<input required value={marketerForm.name} onChange={(e) => setMarketerForm({ ...marketerForm, name: e.target.value })} /></label>
+          <label>موبايل/واتساب المسوّق<input inputMode="tel" placeholder="01xxxxxxxxx" value={marketerForm.phone} onChange={(e) => setMarketerForm({ ...marketerForm, phone: e.target.value })} /></label>
+          <label>كود الرابط (إنجليزي — سيبه فاضي ويتولد)<input dir="ltr" placeholder="ahmed10" value={marketerForm.code} onChange={(e) => setMarketerForm({ ...marketerForm, code: e.target.value })} /></label>
+          <label>عمولة المسوّق<span className="row"><select value={marketerForm.commissionType} onChange={(e) => setMarketerForm({ ...marketerForm, commissionType: e.target.value })}><option value="percent">نسبة %</option><option value="amount">جنيه ثابت/طلب</option></select><input type="number" placeholder="0 = عمولة المتجر" value={marketerForm.commissionValue} onChange={(e) => setMarketerForm({ ...marketerForm, commissionValue: e.target.value })} /></span></label>
+        </div>
+        <button className="primary">{marketerForm.id ? 'حفظ التعديل' : 'إضافة المسوّق وإنشاء رابطه'}</button>
+        {marketerForm.id && <button type="button" className="link" onClick={() => setMarketerForm({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' })}>إلغاء التعديل</button>}
+      </form>
+    </div>
 
     <div className="card"><h2>تقارير الأرباح {store.pro ? '' : '(برو)'}</h2>
       {store.pro ? <>
@@ -557,6 +606,8 @@ function OrderRow({ o, act }) {
   return <article className="order">
     <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
     <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
+    {o.affiliate && <p>🤝 عن طريق المسوّق <strong>{o.affiliate.name}</strong> ({o.affiliate.code}) · عمولته: <strong>{money(o.affiliate.commission)}</strong> {o.affiliate.paid ? '· اتدفعت ✓' : o.status === 'delivered' ? '· مستحقة دلوقتي' : '· تستحق بعد التسليم'}
+      {!o.affiliate.paid && <button onClick={async () => { if (confirm(`تعليم عمولة طلب ${o.number} (${money(o.affiliate.commission)}) كمدفوعة لـ${o.affiliate.name}؟`)) await act('markCommissionPaid', { orderId: o.id }).catch(()=>{}); }}>علّم العمولة مدفوعة</button>}</p>}
     <div className="row">
       <label>حالة الطلب والشحنة<select value={o.status} onChange={(e) => act('updateOrder', { id: o.id, status: e.target.value })}>
         {Object.entries(ORDER_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
