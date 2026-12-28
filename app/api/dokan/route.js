@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadState, saveState, publicState, hashSecret, verifySecret, signToken, verifyToken, uid, now, isPro, unifiedStatus, ORDER_STATUSES } from '../../../lib/server';
+import { sendPush, validSubscription } from '../../../lib/push';
 
 const err = (message, status = 400) => NextResponse.json({ ok: false, error: message }, { status });
 const ok = (data = {}) => NextResponse.json({ ok: true, ...data });
@@ -14,7 +15,7 @@ export async function POST(req) {
   try {
     const { action, token, ...a } = await req.json();
     const auth = verifyToken(token);
-    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || []; state.marketers = state.marketers || [];
+    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || []; state.marketers = state.marketers || []; state.pushSubscriptions = state.pushSubscriptions || [];
     const storeByHandle = (h) => state.stores.find((s) => s.handle === String(h || '').toLowerCase().trim());
     const myStore = () => auth?.role === 'seller' ? state.stores.find((s) => s.id === auth.storeId) : null;
     const requireSeller = () => { const s = myStore(); if (!s) throw new Error('لازم تسجل دخول كبائع الأول'); return s; };
@@ -30,7 +31,7 @@ export async function POST(req) {
         if (state.stores.some((x) => !x.demo && x.id !== me?.id && cleanPhone(x.whatsapp) === phone)) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
         const code = String(Math.floor(100000 + Math.random() * 900000));
         state.pendingVerifications = state.pendingVerifications.filter((v) => v.phone !== phone && new Date(v.expiresAt) > new Date());
-        state.pendingVerifications.push({ phone, codeHash: hashSecret(code), expiresAt: new Date(Date.now() + 15 * 60000).toISOString() });
+        state.pendingVerifications.push({ phone, codeHash: hashSecret(code), purpose: me ? 'seller' : 'create', storeId: me?.id || null, expiresAt: new Date(Date.now() + 15 * 60000).toISOString() });
         await saveState(state);
         return ok({ code, note: 'ابعت الكود ده من واتسابك لنفس رقمك، وبعدين اكتبه هنا. ده تأكيد عملي مجاني، مش إثبات ملكية رسمي زي رسائل OTP المدفوعة.' });
       }
@@ -43,7 +44,7 @@ export async function POST(req) {
         if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب مش صحيح');
         if (cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
         if (state.stores.some((x) => !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
-        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && new Date(v.expiresAt) > new Date());
+        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && v.purpose === 'create' && new Date(v.expiresAt) > new Date());
         if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('كود تأكيد الواتساب غلط أو انتهى. اطلب كود جديد وابعه لنفسك واتساب وبعدين اكتبه');
         state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
         if (String(a.pin || '').length < 4) return err('الرقم السري لازم يكون 4 أرقام على الأقل');
@@ -171,6 +172,21 @@ export async function POST(req) {
         for (const i of items) { const p = state.products.find((x) => x.id === i.productId); if (p.stock != null) p.stock -= i.qty; }
         state.orders.unshift(order);
         await saveState(state);
+        // Free Web Push to the seller's devices (works with the tab closed).
+        // Awaited so serverless doesn't kill it; failures never fail the order.
+        const subs = state.pushSubscriptions.filter((x) => x.storeId === store.id);
+        if (subs.length) {
+          const results = await Promise.all(subs.map((sub) => sendPush(sub, {
+            title: 'دكان — طلب جديد 🔔',
+            body: `طلب ${order.number} في ${store.name} بـ${order.total} ج.م من ${order.customerName}`,
+            url: '/',
+          })));
+          const dead = subs.filter((_, i) => results[i].gone).map((x) => x.endpoint);
+          if (dead.length) {
+            state.pushSubscriptions = state.pushSubscriptions.filter((x) => !dead.includes(x.endpoint));
+            await saveState(state).catch(() => {});
+          }
+        }
         return ok({ order: { number: order.number, total: order.total, affiliate: affiliate ? { name: affiliate.name, code: affiliate.code } : null } });
       }
 
@@ -200,26 +216,56 @@ export async function POST(req) {
       // ---- Seller actions ----
       case 'verifyWhatsapp': {
         const s = requireSeller();
-        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(s.whatsapp) && new Date(v.expiresAt) > new Date());
+        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(s.whatsapp) && v.purpose === 'seller' && v.storeId === s.id && new Date(v.expiresAt) > new Date());
         if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('كود تأكيد الواتساب غلط أو انتهى. اطلب كود جديد');
         state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
         s.whatsappVerified = true;
         await saveState(state); return ok({ state: publicState(state, auth) });
       }
 
+      case 'subscribePush': {
+        const s = requireSeller();
+        if (!validSubscription(a.subscription)) return err('اشتراك الإشعارات مش صالح');
+        const { endpoint, keys } = a.subscription;
+        state.pushSubscriptions = state.pushSubscriptions.filter((x) => x.endpoint !== endpoint);
+        state.pushSubscriptions.push({ id: uid(), storeId: s.id, endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, createdAt: now() });
+        await saveState(state); return ok({ subscribed: true });
+      }
+
+      case 'unsubscribePush': {
+        const s = requireSeller();
+        state.pushSubscriptions = state.pushSubscriptions.filter((x) => !(x.storeId === s.id && x.endpoint === a.endpoint));
+        await saveState(state); return ok({ subscribed: false });
+      }
+
       case 'updateSettings': {
         const s = requireSeller();
-        if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
-        if (a.whatsapp && state.stores.some((x) => x.id !== s.id && !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل');
-        if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(s.whatsapp)) {
-          if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب الجديد مش صحيح');
-          const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && new Date(v.expiresAt) > new Date());
+        // WhatsApp number is where orders go: changing it (or the payment
+        // numbers) is sensitive. Server-side, no exceptions:
+        //  - new WhatsApp must be valid, confirmed twice, not another store's
+        //  - a fresh code requested BY THIS STORE for the NEW number
+        //  - the seller's current PIN re-entered
+        const hasWhatsapp = Object.prototype.hasOwnProperty.call(a, 'whatsapp');
+        const whatsappChanged = hasWhatsapp && cleanPhone(a.whatsapp) !== cleanPhone(s.whatsapp);
+        const paymentChanged =
+          (a.vodafone != null && String(a.vodafone).replace(/\D/g, '') !== String(s.settings.vodafone || '').replace(/\D/g, '')) ||
+          (a.instapay != null && String(a.instapay).trim() !== String(s.settings.instapay || '').trim());
+        if (hasWhatsapp) {
+          if (!validEgyptPhone(a.whatsapp)) return err('رقم واتساب المتجر مش صحيح — ما ينفعش يبقى فاضي أو ناقص');
+          if (cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
+          if (state.stores.some((x) => x.id !== s.id && !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل');
+        }
+        if (whatsappChanged || paymentChanged) {
+          if (!verifySecret(String(a.currentPin || ''), s.pinHash)) return err('تغيير رقم الواتساب أو أرقام الدفع محتاج الرقم السري الحالي للمتجر — اكتبه قبل الحفظ', 401);
+        }
+        if (whatsappChanged) {
+          const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && v.purpose === 'seller' && v.storeId === s.id && new Date(v.expiresAt) > new Date());
           if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('تغيير رقم الواتساب محتاج كود تأكيد للرقم الجديد: اطلب كود وابعه لنفسك واتساب على الرقم الجديد واكتبه قبل الحفظ');
           state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
           s.whatsappVerified = true;
         }
         if (a.name) s.name = a.name.trim();
-        if (a.whatsapp) s.whatsapp = cleanPhone(a.whatsapp);
+        if (hasWhatsapp) s.whatsapp = cleanPhone(a.whatsapp);
         Object.assign(s.settings, {
           description: a.description ?? s.settings.description,
           deliveryFee: Number(a.deliveryFee ?? s.settings.deliveryFee) || 0,
