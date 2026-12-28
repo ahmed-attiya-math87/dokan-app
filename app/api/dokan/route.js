@@ -14,7 +14,7 @@ export async function POST(req) {
   try {
     const { action, token, ...a } = await req.json();
     const auth = verifyToken(token);
-    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || [];
+    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || []; state.marketers = state.marketers || [];
     const storeByHandle = (h) => state.stores.find((s) => s.handle === String(h || '').toLowerCase().trim());
     const myStore = () => auth?.role === 'seller' ? state.stores.find((s) => s.id === auth.storeId) : null;
     const requireSeller = () => { const s = myStore(); if (!s) throw new Error('لازم تسجل دخول كبائع الأول'); return s; };
@@ -57,7 +57,7 @@ export async function POST(req) {
           pinHash: hashSecret(a.pin), recoveryHash: hashSecret(recoveryCode),
           plan: 'free', planExpires: null, referredBy: inviter?.id || null,
           discountAvailable: Boolean(inviter),
-          settings: { description: '', deliveryFee: 50, vodafone: '', instapay: '' },
+          settings: { description: '', deliveryFee: 50, vodafone: '', instapay: '', affiliateCommissionType: 'percent', affiliateCommissionValue: 0 },
           createdAt: now(),
         };
         state.stores.push(store);
@@ -111,18 +111,43 @@ export async function POST(req) {
           couponCode = c.code; c.used = (c.used || 0) + 1;
         }
         const deliveryFee = store.settings.deliveryFee || 0;
+        // Affiliate marketer: /s/handle?ref=code
+        let affiliate = null;
+        const refCode = String(a.ref || '').toLowerCase().trim();
+        if (refCode) {
+          const m = state.marketers.find((x) => x.storeId === store.id && x.code === refCode && x.active !== false);
+          if (m) {
+            const netSubtotal = Math.max(0, subtotal - discount);
+            let commission = 0; const breakdown = [];
+            for (const i of items) {
+              const prod = state.products.find((x) => x.id === i.productId);
+              const lineNet = subtotal ? (i.price * i.qty) * (netSubtotal / subtotal) : 0;
+              let c = null;
+              if (prod?.commissionValue > 0) c = prod.commissionType === 'amount' ? prod.commissionValue * i.qty : lineNet * prod.commissionValue / 100;
+              if (c == null && m.commissionValue > 0) c = m.commissionType === 'amount' ? null : lineNet * m.commissionValue / 100;
+              if (c == null && !(m.commissionType === 'amount' && m.commissionValue > 0) && store.settings.affiliateCommissionValue > 0 && store.settings.affiliateCommissionType !== 'amount') c = lineNet * store.settings.affiliateCommissionValue / 100;
+              if (c != null) { commission += c; breakdown.push({ productId: i.productId, name: i.name, qty: i.qty, commission: Math.round(c) }); }
+            }
+            // Fixed-amount rates (marketer first, else store) are per order, only if no per-item commission applied
+            if (!breakdown.length) {
+              if (m.commissionType === 'amount' && m.commissionValue > 0) commission = m.commissionValue;
+              else if (store.settings.affiliateCommissionType === 'amount' && store.settings.affiliateCommissionValue > 0) commission = store.settings.affiliateCommissionValue;
+            }
+            affiliate = { marketerId: m.id, code: m.code, name: m.name, commission: Math.round(commission), breakdown, paid: false, paidAt: null };
+          }
+        }
         const order = {
           id: uid(), number: ++state.seq.order, storeId: store.id,
           customerName: a.customerName.trim(), customerPhone: cleanPhone(a.customerPhone), address: a.address.trim(),
           items, subtotal, discount, couponCode, deliveryFee, total: subtotal - discount + deliveryFee,
-          paymentMethod: a.paymentMethod || 'cod', paid: false, status: 'new',
+          paymentMethod: a.paymentMethod || 'cod', paid: false, status: 'new', affiliate,
           shipment: { status: 'new', carrier: '', trackingNumber: '', trackingUrl: '', expected: '', events: [{ status: 'new', at: now() }] },
           createdAt: now(),
         };
         for (const i of items) { const p = state.products.find((x) => x.id === i.productId); if (p.stock != null) p.stock -= i.qty; }
         state.orders.unshift(order);
         await saveState(state);
-        return ok({ order: { number: order.number, total: order.total } });
+        return ok({ order: { number: order.number, total: order.total, affiliate: affiliate ? { name: affiliate.name, code: affiliate.code } : null } });
       }
 
       case 'track': {
@@ -160,6 +185,8 @@ export async function POST(req) {
           deliveryFee: Number(a.deliveryFee ?? s.settings.deliveryFee) || 0,
           vodafone: a.vodafone ?? s.settings.vodafone,
           instapay: a.instapay ?? s.settings.instapay,
+          affiliateCommissionType: a.affiliateCommissionType === 'amount' ? 'amount' : (a.affiliateCommissionType ? 'percent' : s.settings.affiliateCommissionType || 'percent'),
+          affiliateCommissionValue: a.affiliateCommissionValue != null ? Math.max(0, Number(a.affiliateCommissionValue) || 0) : (s.settings.affiliateCommissionValue || 0),
         });
         await saveState(state); return ok({ state: publicState(state, auth) });
       }
@@ -174,6 +201,8 @@ export async function POST(req) {
           cost: Number(a.cost) || 0, stock: a.stock === '' || a.stock == null ? null : Number(a.stock),
           lowStockAt: Number(a.lowStockAt) || 5, category: a.category || 'عام',
           description: a.description || '', image: a.image || '', active: a.active !== false,
+          commissionType: a.commissionType === 'amount' ? 'amount' : 'percent',
+          commissionValue: Math.max(0, Number(a.commissionValue) || 0),
         };
         if (!data.name || data.price <= 0) return err('اكتب اسم المنتج وسعر صحيح');
         if (existing) Object.assign(existing, data);
@@ -253,11 +282,55 @@ export async function POST(req) {
         await saveState(state); return ok({ state: publicState(state, auth) });
       }
 
+      case 'deleteReview': {
+        const s = requireSeller();
+        state.reviews = state.reviews.filter((r) => !(r.id === a.id && r.storeId === s.id));
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
       case 'hideReview': {
         const s = requireSeller();
         const r = state.reviews.find((x) => x.id === a.id && x.storeId === s.id);
         if (r) r.hidden = true;
         await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'saveMarketer': {
+        const s = requireSeller();
+        const name = String(a.name || '').trim();
+        if (!name) return err('اكتب اسم المسوّق');
+        let code = String(a.code || '').toLowerCase().trim().replace(/[^a-z0-9-]/g, '');
+        if (!code) code = uid().slice(0, 6);
+        if (!/^[a-z0-9-]{3,30}$/.test(code)) return err('كود المسوّق لازم حروف إنجليزي وأرقام من 3 لـ30');
+        const existing = a.id ? state.marketers.find((m) => m.id === a.id && m.storeId === s.id) : null;
+        if (state.marketers.some((m) => m.storeId === s.id && m.code === code && m.id !== existing?.id)) return err('كود المسوّق ده مستخدم في متجرك، اختار كود تاني');
+        const data = { name, phone: a.phone ? cleanPhone(a.phone) : '', code,
+          commissionType: a.commissionType === 'amount' ? 'amount' : 'percent',
+          commissionValue: Math.max(0, Number(a.commissionValue) || 0), active: a.active !== false };
+        if (data.commissionType === 'percent' && data.commissionValue > 100) return err('نسبة العمولة ما تزيدش عن 100٪');
+        if (existing) Object.assign(existing, data);
+        else state.marketers.unshift({ id: uid(), storeId: s.id, createdAt: now(), ...data });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'deleteMarketer': {
+        const s = requireSeller();
+        state.marketers = state.marketers.filter((m) => !(m.id === a.id && m.storeId === s.id));
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'markCommissionPaid': {
+        const s = requireSeller();
+        let count = 0, amount = 0;
+        for (const o of state.orders) {
+          if (o.storeId !== s.id || !o.affiliate || o.affiliate.paid) continue;
+          if (a.orderId && o.id !== a.orderId) continue;
+          if (a.marketerId && o.affiliate.marketerId !== a.marketerId) continue;
+          if (!a.orderId && unifiedStatus(o) !== 'delivered') continue; // bulk: delivered only
+          o.affiliate.paid = true; o.affiliate.paidAt = now(); count++; amount += o.affiliate.commission || 0;
+        }
+        if (!count) return err('مفيش عمولات مستحقة غير مدفوعة للاختيار ده (الدفع الجماعي للطلبات المسلّمة بس)');
+        await saveState(state); return ok({ state: publicState(state, auth), paidCount: count, paidAmount: amount });
       }
 
       case 'requestSubscription': {
