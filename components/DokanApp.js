@@ -2,8 +2,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const money = (n) => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
-const ORDER_STATUS = { new: 'جديد', confirmed: 'اتأكد', shipped: 'اتشحن', delivered: 'اتسلّم', cancelled: 'ملغي', returned: 'مرتجع' };
-const SHIP_STATUS = { received: 'تم الاستلام', preparing: 'جاري التجهيز', shipped: 'اتشحن', out: 'خرج للتوصيل', delivered: 'تم التسليم' };
+const ORDER_STATUS = { new: 'جديد', confirmed: 'اتأكد', preparing: 'جاري التجهيز', shipped: 'اتشحن', out: 'خرج للتوصيل', delivered: 'اتسلّم', cancelled: 'ملغي', returned: 'مرتجع' };
+const SHIP_STATUS = ORDER_STATUS;
+const SUB_STATUS = { pending: 'مستني مراجعة التحويل', awaiting_payment: 'اتسجل — مستني التحويل/حسابات الاستلام', approved: 'اتفعّل برو ✓', rejected: 'اترفض' };
 
 async function api(action, payload = {}, token) {
   const res = await fetch('/api/dokan', {
@@ -40,13 +41,27 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
   const newOrders = myStore ? state.orders.filter((o) => o.storeId === myStore.id && o.status === 'new').length : 0;
 
   // Poll for new orders while admin is open
-  const prevNew = useRef(0);
+  const prevNew = useRef(null);
   useEffect(() => {
-    const t = setInterval(refresh, 20000);
+    const t = setInterval(refresh, 15000);
     return () => clearInterval(t);
   }, [refresh]);
   useEffect(() => {
-    if (newOrders > prevNew.current && prevNew.current >= 0 && myStore) setNotice(`عندك ${newOrders} طلب جديد مستني تأكيدك`);
+    document.title = newOrders > 0 ? `(${newOrders}) طلب جديد — دكان` : 'دكان — متجرك على واتساب';
+    if (prevNew.current !== null && newOrders > prevNew.current && myStore) {
+      setNotice(`🔔 عندك ${newOrders} طلب جديد مستني تأكيدك`);
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator(); const gain = ctx.createGain();
+        osc.connect(gain); gain.connect(ctx.destination); osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.15, ctx.currentTime); osc.start(); osc.stop(ctx.currentTime + 0.35);
+      } catch {}
+      try {
+        if ('Notification' in window && Notification.permission === 'granted') {
+          new Notification('دكان — طلب جديد 🔔', { body: `عندك ${newOrders} طلب جديد في ${myStore.name} مستني تأكيدك` });
+        }
+      } catch {}
+    }
     prevNew.current = newOrders;
   }, [newOrders, myStore]);
 
@@ -107,7 +122,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
       )}
 
       {tab === 'create' && <CreateStore act={act} joinRef={joinRef} onDone={(h) => { setHandle(h); setTab('admin'); setAuthTick((t) => t + 1); }} />}
-      {tab === 'pricing' && <Pricing state={state} myStore={myStore} act={act} goCreate={() => setTab('create')} />}
+      {tab === 'pricing' && <><Pricing state={state} myStore={myStore} act={act} goCreate={() => setTab('create')} /><OwnerPanel state={state} act={act} isOwner={isOwner} onAuth={() => setAuthTick((t) => t + 1)} /></>}
       {tab === 'track' && <Track />}
       {tab === 'store' && store && (
         <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} />
@@ -126,7 +141,8 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
 }
 
 function CreateStore({ act, joinRef, onDone }) {
-  const [f, setF] = useState({ name: '', handle: '', whatsapp: '', whatsappConfirm: '', pin: '', referralCode: joinRef || '' });
+  const [f, setF] = useState({ name: '', handle: '', whatsapp: '', whatsappConfirm: '', whatsappCode: '', pin: '', referralCode: joinRef || '' });
+  const [codeInfo, setCodeInfo] = useState(null);
   const [recovery, setRecovery] = useState('');
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   if (recovery) return (
@@ -146,6 +162,14 @@ function CreateStore({ act, joinRef, onDone }) {
       <label>رابط المتجر (إنجليزي)<span className="hint" dir="ltr">/s/</span><input required dir="ltr" placeholder="ahmed-store" value={f.handle} onChange={set('handle')} /></label>
       <label>رقم واتساب المتجر<input required inputMode="tel" placeholder="01xxxxxxxxx" value={f.whatsapp} onChange={set('whatsapp')} /></label>
       <label>تأكيد رقم الواتساب<input required inputMode="tel" value={f.whatsappConfirm} onChange={set('whatsappConfirm')} /></label>
+      <div className="card">
+        <strong>تأكيد رقم الواتساب</strong>
+        <p className="muted">اطلب كود، وابعه لنفسك واتساب من نفس الرقم، وبعدين اكتبه هنا. ده تأكيد عملي مجاني يمنع الغلطات وتكرار الرقم بين المتاجر، لكنه مش إثبات ملكية رسمي زي رسائل OTP المدفوعة.</p>
+        <button type="button" onClick={async () => { const d = await act('requestWhatsappCode', { whatsapp: f.whatsapp }).catch(() => null); if (d) setCodeInfo(d); }}>اطلب كود التأكيد</button>
+        {codeInfo && <><p>كودك: <strong dir="ltr">{codeInfo.code}</strong></p>
+          <p><a target="_blank" rel="noreferrer" href={`https://wa.me/${f.whatsapp.replace(/\D/g, '').replace(/^0/, '20')}?text=${encodeURIComponent(`كود تأكيد متجري على دكان: ${codeInfo.code}`)}`}>ابعت الكود لنفسي واتساب</a></p></>}
+        <label>اكتب الكود<input required inputMode="numeric" dir="ltr" value={f.whatsappCode} onChange={set('whatsappCode')} /></label>
+      </div>
       <label>رقم سري للدخول<input required type="password" value={f.pin} onChange={set('pin')} /></label>
       <label>كود دعوة (اختياري)<input dir="ltr" value={f.referralCode} onChange={set('referralCode')} /></label>
       <button className="primary big">اعمل المتجر</button>
@@ -306,10 +330,10 @@ function Track() {
       <label>رقم موبايلك<input required inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
       <button className="primary big">تتبع</button></form>
     {error && <p className="alert">{error}</p>}
-    {order && <div><h3>طلب {order.number} — {order.storeName}</h3>
-      <ol className="timeline">{Object.entries(SHIP_STATUS).map(([k, label]) => {
-        const keys = Object.keys(SHIP_STATUS);
-        const reached = keys.indexOf(k) <= keys.indexOf(order.shipment.status);
+    {order && <div><h3>طلب {order.number} — {order.storeName}</h3><p>الحالة: <strong>{ORDER_STATUS[order.status] || order.status}</strong></p>
+      <ol className="timeline">{Object.entries(SHIP_STATUS).filter(([k]) => !['cancelled','returned'].includes(k)).map(([k, label]) => {
+        const keys = Object.keys(SHIP_STATUS).filter((x) => !['cancelled','returned'].includes(x));
+        const reached = keys.indexOf(k) <= keys.indexOf(order.status);
         return <li key={k} className={reached ? 'done' : ''}>{reached ? '✓' : '○'} {label}</li>;
       })}</ol>
       {order.shipment.carrier && <p>شركة الشحن: {order.shipment.carrier} · رقم التتبع: {order.shipment.trackingNumber}</p>}
@@ -321,6 +345,8 @@ function Track() {
 
 function Pricing({ state, myStore, act, goCreate }) {
   const [ref, setRef] = useState('');
+  const [sent, setSent] = useState('');
+  const myRequests = myStore ? state.subscriptionRequests.filter((r) => r.storeId === myStore.id) : [];
   const price = myStore?.discountAvailable ? 75 : 149;
   const storeUrl = myStore ? `${location.origin}/s/${myStore.handle}` : '';
   const joinUrl = myStore ? `${location.origin}/?join=${myStore.handle}` : '';
@@ -337,9 +363,13 @@ function Pricing({ state, myStore, act, goCreate }) {
           : myStore ? <>
             {state.platform.vodafone || state.platform.instapay
               ? <p>حوّل {price} ج.م على {state.platform.vodafone && <>فودافون كاش <strong>{state.platform.vodafone}</strong></>} {state.platform.instapay && <>أو إنستاباي <strong>{state.platform.instapay}</strong></>} وبعدين ابعت طلب التفعيل برقم التحويل.</p>
-              : <p className="warn">حسابات استلام الاشتراك لسه ما اتضبطتش من صاحب المنصة.</p>}
-            <div className="row"><input placeholder="رقم/مرجع التحويل" value={ref} onChange={(e) => setRef(e.target.value)} />
-              <button className="primary" onClick={() => act('requestSubscription', { transferRef: ref })}>طلب تفعيل برو</button></div>
+              : <p className="warn">حسابات استلام الاشتراك لسه بتتظبط من صاحب المنصة. ابعت طلب التفعيل دلوقتي وهيتسجل عندنا، وهنكلمك برقم التحويل أول ما يجهز.</p>}
+            <div className="row"><input placeholder="رقم/مرجع التحويل (لو حوّلت)" value={ref} onChange={(e) => setRef(e.target.value)} />
+              <button className="primary" onClick={async () => { const d = await act('requestSubscription', { transferRef: ref }).catch(() => null); if (d) setSent(d.request?.note || 'اتسجل طلب تفعيل برو عند صاحب المنصة ✓'); }}>طلب تفعيل برو</button></div>
+            {sent && <p className="notice">{sent}</p>}
+            {myRequests.length > 0 && <div><h3>طلبات تفعيل برو بتاعتك</h3>
+              {myRequests.map((r) => <p key={r.id}>{money(r.amount)} — <strong>{SUB_STATUS[r.status] || r.status}</strong>{r.transferRef ? ` · مرجع: ${r.transferRef}` : ''}{r.reason ? ` · ${r.reason}` : ''}<br /><small className="muted">{r.note || ''} {new Date(r.createdAt).toLocaleString('ar-EG')}</small></p>)}
+            </div>}
           </> : <button className="primary" onClick={goCreate}>اعمل متجرك الأول</button>}
       </article>
     </div>
@@ -401,7 +431,9 @@ function Admin({ state, store, act, newOrders }) {
   return <section><h1>إدارة {store.name}</h1>
     <p>رابط متجرك الكامل: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ</button>
       {' '}· الخطة: {store.pro ? 'برو' : 'مجاني'} ({products.length} منتج)</p>
-    {newOrders > 0 && <p className="notice">عندك {newOrders} طلب جديد مستني تأكيدك</p>}
+    {newOrders > 0 && <p className="notice">🔔 عندك {newOrders} طلب جديد مستني تأكيدك</p>}
+    <p><button onClick={async () => { if ('Notification' in window) { const p = await Notification.requestPermission(); alert(p === 'granted' ? 'تنبيهات الطلبات الجديدة اتفعّلت ✓ (طالما صفحة الإدارة مفتوحة)' : 'المتصفح رفض التنبيهات، فعّلها من إعدادات الموقع'); } }}>فعّل تنبيهات الطلبات الجديدة</button>
+    <small className="muted"> تنبيه + صوت + عدّاد أحمر طول ما صفحة الإدارة مفتوحة، وبتتحدث كل 15 ثانية.</small></p>
     {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
     {low.length > 0 && <div className="card"><h2>تنبيه مخزون</h2>{low.map((p) => <p key={p.id}>{p.name}: فاضل {p.stock} <button onClick={() => act('restock', { id: p.id, qty: 10 })}>+10</button></p>)}</div>}
 
@@ -504,16 +536,14 @@ function OrderRow({ o, act }) {
     <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
     <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
     <div className="row">
-      <select value={o.status} onChange={(e) => act('updateOrder', { id: o.id, status: e.target.value })}>
+      <label>حالة الطلب والشحنة<select value={o.status} onChange={(e) => act('updateOrder', { id: o.id, status: e.target.value })}>
         {Object.entries(ORDER_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
+      </select></label>
       <button onClick={() => act('updateOrder', { id: o.id, paid: !o.paid })}>{o.paid ? 'إلغاء مدفوع' : 'علّم مدفوع'}</button>
-      <a target="_blank" rel="noreferrer" href={`https://wa.me/${o.customerPhone}?text=${encodeURIComponent(`طلبك رقم ${o.number} حالته: ${SHIP_STATUS[o.shipment.status]}`)}`}>كلّم العميل واتساب</a>
+      <a target="_blank" rel="noreferrer" href={`https://wa.me/${o.customerPhone}?text=${encodeURIComponent(`طلبك رقم ${o.number} حالته: ${ORDER_STATUS[o.status]}`)}`}>كلّم العميل واتساب</a>
+      <button onClick={async () => { if (confirm(`حذف الطلب ${o.number} نهائيًا؟ المخزون هيرجع لو الطلب مش ملغي/مرتجع.`)) await act('deleteOrder', { id: o.id }).catch(() => {}); }}>حذف الطلب</button>
     </div>
     <div className="row">
-      <select value={ship.status} onChange={(e) => setShip({ ...ship, status: e.target.value })}>
-        {Object.entries(SHIP_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
       <input placeholder="شركة الشحن" value={ship.carrier} onChange={(e) => setShip({ ...ship, carrier: e.target.value })} />
       <input placeholder="رقم التتبع" value={ship.trackingNumber} onChange={(e) => setShip({ ...ship, trackingNumber: e.target.value })} />
       <input placeholder="رابط تتبع الشركة" dir="ltr" value={ship.trackingUrl} onChange={(e) => setShip({ ...ship, trackingUrl: e.target.value })} />
@@ -527,7 +557,7 @@ function OwnerPanel({ state, act, isOwner, onAuth }) {
   const [open, setOpen] = useState(false);
   const [pin, setPin] = useState('');
   const [platform, setPlatform] = useState(state.platform);
-  const pending = state.subscriptionRequests.filter((r) => r.status === 'pending');
+  const pending = state.subscriptionRequests.filter((r) => ['pending','awaiting_payment'].includes(r.status));
   if (!isOwner) return <section className="card narrow"><button className="link" onClick={() => setOpen(!open)}>صاحب المنصة؟</button>
     {open && <form onSubmit={async (e) => {
       e.preventDefault();
@@ -541,7 +571,7 @@ function OwnerPanel({ state, act, isOwner, onAuth }) {
     {open && <>
       <p className="muted">دي لوحتك انت بس، التجار ما بيشوفوهاش.</p>
       <form onSubmit={async (e) => { e.preventDefault(); await act('setPlatform', platform).catch(() => {}); }}>
-        <h3>حسابات استلام اشتراك برو</h3>
+        <h3>حسابات استلام اشتراك برو</h3><p className="muted">حط رقم فودافون كاش و/أو إنستاباي هنا، وهيظهروا للتجار في صفحة الأسعار فورًا بعد الحفظ.</p>
         <label>رقم فودافون كاش<input value={platform.vodafone} onChange={(e) => setPlatform({ ...platform, vodafone: e.target.value })} /></label>
         <label>حساب إنستاباي<input value={platform.instapay} onChange={(e) => setPlatform({ ...platform, instapay: e.target.value })} /></label>
         <label>واتساب الدعم<input value={platform.supportWhatsapp} onChange={(e) => setPlatform({ ...platform, supportWhatsapp: e.target.value })} /></label>
@@ -550,7 +580,7 @@ function OwnerPanel({ state, act, isOwner, onAuth }) {
       <h3>طلبات تفعيل برو ({pending.length} مستنية مراجعة)</h3>
       {pending.map((r) => {
         const s = state.stores.find((x) => x.id === r.storeId);
-        return <p key={r.id}>{s?.name} (/{s?.handle}) — {money(r.amount)} — مرجع التحويل: {r.transferRef}
+        return <p key={r.id}>{s?.name} (/{s?.handle}) — {money(r.amount)} — {SUB_STATUS[r.status] || r.status} — مرجع التحويل: {r.transferRef || 'لسه ما اتبعتش'}
           {' '}<button onClick={() => act('decideSubscription', { id: r.id, approve: true })}>موافقة وتفعيل 30 يوم</button>
           {' '}<button onClick={() => act('decideSubscription', { id: r.id, approve: false, reason: 'التحويل مش مؤكد' })}>رفض</button></p>;
       })}
