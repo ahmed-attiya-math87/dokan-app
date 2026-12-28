@@ -17,6 +17,24 @@ async function api(action, payload = {}, token) {
   return data;
 }
 
+
+function ConfirmButton({ label, confirmText, className, disabled, onConfirm }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return <>
+    <button type="button" className={className} disabled={disabled || busy} onClick={() => setOpen(true)}>{busy ? 'بيتنفذ…' : label}</button>
+    {open && <span className="confirm-modal" role="dialog" aria-modal="true" style={{position:'fixed',inset:0,background:'rgba(0,0,0,.55)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:9999,padding:16}}>
+      <span style={{background:'#fff',color:'#123',borderRadius:16,padding:20,maxWidth:420,width:'100%',boxShadow:'0 20px 60px rgba(0,0,0,.35)'}}>
+        <p style={{marginTop:0}}>{confirmText}</p>
+        <span className="row">
+          <button type="button" className="primary" disabled={busy} onClick={async () => { setBusy(true); try { await onConfirm(); setOpen(false); } finally { setBusy(false); } }}>{busy ? 'بيتنفذ…' : 'أيوه، أكّد'}</button>
+          <button type="button" disabled={busy} onClick={() => setOpen(false)}>إلغاء</button>
+        </span>
+      </span>
+    </span>}
+  </>;
+}
+
 export default function DokanApp({ initialHandle = null, joinRef = null, affiliateRef = null }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
@@ -260,7 +278,7 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
 
   if (done) {
     const totalLabel = checkout.paymentMethod === 'cod' ? 'الإجمالي عند الاستلام' : `الإجمالي (${PAYMENT_LABEL[checkout.paymentMethod]})`;
-    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\n${totalLabel}: ${money(done.total)}\nالاسم: ${checkout.customerName}\nموبايل العميل: ${checkout.customerPhone}\nالعنوان: ${checkout.address}\nالدفع: ${PAYMENT_LABEL[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
+    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من ${store.name.startsWith('متجر') ? store.name : 'متجر ' + store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\n${totalLabel}: ${money(done.total)}\nالاسم: ${checkout.customerName}\nموبايل العميل: ${checkout.customerPhone}\nالعنوان: ${checkout.address}\nالدفع: ${PAYMENT_LABEL[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
     return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
       <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
       <p>الإجمالي: {money(done.total)}</p>
@@ -540,10 +558,10 @@ function Admin({ state, store, act, newOrders }) {
           <div className="row">
             <button onClick={() => navigator.clipboard.writeText(link)}>نسخ رابط المسوّق</button>
             <a target="_blank" rel="noreferrer" href={`https://wa.me/${m.phone || ''}?text=${encodeURIComponent(`ده رابطك الخاص لبيع منتجات ${store.name}، أي طلب ييجي منه عمولتك بتتسجل باسمك: ${link}`)}`}>ابعتله الرابط واتساب</a>
-            {owed > 0 && <button className="primary" onClick={async () => { if (confirm(`تعليم عمولات ${m.name} المستحقة (${money(owed)}) كمدفوعة؟`)) await act('markCommissionPaid', { marketerId: m.id }).catch(()=>{}); }}>علّم المستحق مدفوع ({money(owed)})</button>}
+            {owed > 0 && <ConfirmButton className="primary" label={`علّم المستحق مدفوع (${money(owed)})`} confirmText={`تعليم عمولات ${m.name} المستحقة (${money(owed)}) كمدفوعة؟`} onConfirm={() => act('markCommissionPaid', { marketerId: m.id })} />}
             <button onClick={() => setMarketerForm(m)}>تعديل</button>
             <button onClick={() => act('saveMarketer', { ...m, active: m.active === false })}>{m.active === false ? 'تشغيل' : 'إيقاف'}</button>
-            <button onClick={async () => { if (confirm(`حذف المسوّق ${m.name}؟ طلباته وعمولاته القديمة هتفضل مسجلة.`)) await act('deleteMarketer', { id: m.id }).catch(()=>{}); }}>حذف</button>
+            <ConfirmButton label="حذف" confirmText={`حذف المسوّق ${m.name}؟ طلباته وعمولاته القديمة هتفضل مسجلة.`} onConfirm={() => act('deleteMarketer', { id: m.id })} />
           </div>
         </article>; })}
       <form onSubmit={async (e) => { e.preventDefault(); const d = await act('saveMarketer', marketerForm).catch(() => null); if (d) setMarketerForm({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' }); }}>
@@ -625,19 +643,14 @@ function OrderRow({ o, act }) {
     <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
     <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {PAYMENT_LABEL[o.paymentMethod] || o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
     {o.affiliate && <p>🤝 عن طريق المسوّق <strong>{o.affiliate.name}</strong> ({o.affiliate.code}) · عمولته: <strong>{money(o.affiliate.commission)}</strong> {o.affiliate.paid ? '· اتدفعت ✓' : o.status === 'delivered' ? '· مستحقة دلوقتي' : '· تستحق بعد التسليم'}
-      {!o.affiliate.paid && <button onClick={async () => { if (confirm(`تعليم عمولة طلب ${o.number} (${money(o.affiliate.commission)}) كمدفوعة لـ${o.affiliate.name}؟`)) await act('markCommissionPaid', { orderId: o.id }).catch(()=>{}); }}>علّم العمولة مدفوعة</button>}</p>}
+      {!o.affiliate.paid && <ConfirmButton label="علّم العمولة مدفوعة" confirmText={`تعليم عمولة طلب ${o.number} (${money(o.affiliate.commission)}) كمدفوعة لـ${o.affiliate.name}؟`} onConfirm={() => act('markCommissionPaid', { orderId: o.id })} />}</p>}
     <div className="row">
       <label>حالة الطلب والشحنة<select value={o.status} onChange={(e) => act('updateOrder', { id: o.id, status: e.target.value })}>
         {Object.entries(ORDER_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select></label>
       <button onClick={() => act('updateOrder', { id: o.id, paid: !o.paid })}>{o.paid ? 'إلغاء مدفوع' : 'علّم مدفوع'}</button>
       <a target="_blank" rel="noreferrer" href={`https://wa.me/${o.customerPhone}?text=${encodeURIComponent(`طلبك رقم ${o.number} حالته: ${ORDER_STATUS[o.status]}`)}`}>كلّم العميل واتساب</a>
-      <button type="button" disabled={deleting} onClick={async () => {
-        if (!confirm(`حذف الطلب ${o.number} نهائيًا؟ المخزون هيرجع لو الطلب مش ملغي/مرتجع.`)) return;
-        setDeleting(true); setMsg('');
-        try { await act('deleteOrder', { id: o.id }); }
-        catch (e) { setMsg(`ما اتحذفش: ${e.message}`); setDeleting(false); }
-      }}>{deleting ? 'بيتحذف…' : 'حذف الطلب'}</button>
+      <ConfirmButton label={deleting ? 'بيتحذف…' : 'حذف الطلب'} disabled={deleting} confirmText={`حذف الطلب ${o.number} نهائيًا؟ المخزون هيرجع لو الطلب مش ملغي/مرتجع.`} onConfirm={async () => { setDeleting(true); setMsg(''); try { await act('deleteOrder', { id: o.id }); } catch (e) { setMsg(`ما اتحذفش: ${e.message}`); setDeleting(false); throw e; } }} />
     </div>
     {msg && <p className="alert">{msg}</p>}
     <div className="row">
