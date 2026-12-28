@@ -1,0 +1,294 @@
+import { NextResponse } from 'next/server';
+import { loadState, saveState, publicState, hashSecret, verifySecret, signToken, verifyToken, uid, now, isPro } from '../../../lib/server';
+
+const err = (message, status = 400) => NextResponse.json({ ok: false, error: message }, { status });
+const ok = (data = {}) => NextResponse.json({ ok: true, ...data });
+const cleanPhone = (p) => {
+  let d = String(p || '').replace(/\D/g, '');
+  if (d.startsWith('0')) d = '20' + d.slice(1);
+  return d;
+};
+const validEgyptPhone = (p) => /^20(10|11|12|15)\d{8}$/.test(cleanPhone(p));
+
+export async function POST(req) {
+  try {
+    const { action, token, ...a } = await req.json();
+    const auth = verifyToken(token);
+    const state = await loadState();
+    const storeByHandle = (h) => state.stores.find((s) => s.handle === String(h || '').toLowerCase().trim());
+    const myStore = () => auth?.role === 'seller' ? state.stores.find((s) => s.id === auth.storeId) : null;
+    const requireSeller = () => { const s = myStore(); if (!s) throw new Error('لازم تسجل دخول كبائع الأول'); return s; };
+    const requireOwner = () => { if (auth?.role !== 'owner') throw new Error('صلاحية صاحب المنصة مطلوبة'); };
+
+    switch (action) {
+      case 'getState': return ok({ state: publicState(state, auth) });
+
+      case 'createStore': {
+        const handle = String(a.handle || '').toLowerCase().trim();
+        if (!/^[a-z0-9-]{3,30}$/.test(handle)) return err('رابط المتجر لازم يكون حروف إنجليزي وأرقام من 3 لـ30 حرف');
+        if (storeByHandle(handle)) return err('رابط المتجر ده مستخدم، اختار رابط تاني');
+        if (!a.name?.trim()) return err('اكتب اسم المتجر');
+        if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب مش صحيح');
+        if (cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
+        if (String(a.pin || '').length < 4) return err('الرقم السري لازم يكون 4 أرقام على الأقل');
+        let inviter = null;
+        if (a.referralCode) {
+          inviter = storeByHandle(a.referralCode);
+          if (!inviter) return err('كود الدعوة مش صحيح');
+        }
+        const recoveryCode = uid().slice(0, 8).toUpperCase();
+        const store = {
+          id: uid(), handle, name: a.name.trim(), whatsapp: cleanPhone(a.whatsapp),
+          pinHash: hashSecret(a.pin), recoveryHash: hashSecret(recoveryCode),
+          plan: 'free', planExpires: null, referredBy: inviter?.id || null,
+          discountAvailable: Boolean(inviter),
+          settings: { description: '', deliveryFee: 50, vodafone: '', instapay: '' },
+          createdAt: now(),
+        };
+        state.stores.push(store);
+        if (inviter) state.referrals.push({ id: uid(), inviterStoreId: inviter.id, inviteeStoreId: store.id, rewarded: false, createdAt: now() });
+        await saveState(state);
+        return ok({ token: signToken({ role: 'seller', storeId: store.id }), handle, recoveryCode, state: publicState(state, { role: 'seller', storeId: store.id }) });
+      }
+
+      case 'login': {
+        const store = storeByHandle(a.handle);
+        if (!store || !verifySecret(a.pin, store.pinHash)) return err('رابط المتجر أو الرقم السري غلط', 401);
+        return ok({ token: signToken({ role: 'seller', storeId: store.id }), handle: store.handle });
+      }
+
+      case 'recover': {
+        const store = storeByHandle(a.handle);
+        if (!store || !verifySecret(String(a.recoveryCode || '').toUpperCase(), store.recoveryHash)) return err('كود الاسترجاع غلط', 401);
+        if (String(a.newPin || '').length < 4) return err('الرقم السري الجديد لازم يكون 4 أرقام على الأقل');
+        store.pinHash = hashSecret(a.newPin);
+        const recoveryCode = uid().slice(0, 8).toUpperCase();
+        store.recoveryHash = hashSecret(recoveryCode);
+        await saveState(state);
+        return ok({ token: signToken({ role: 'seller', storeId: store.id }), handle: store.handle, recoveryCode });
+      }
+
+      case 'ownerLogin': {
+        if (!process.env.OWNER_PIN) return err('رقم صاحب المنصة مش مضبوط في إعدادات الاستضافة');
+        if (String(a.pin) !== process.env.OWNER_PIN) return err('الرقم غلط', 401);
+        return ok({ token: signToken({ role: 'owner' }) });
+      }
+
+      case 'placeOrder': {
+        const store = storeByHandle(a.handle);
+        if (!store) return err('المتجر مش موجود', 404);
+        if (!a.customerName?.trim() || !validEgyptPhone(a.customerPhone) || !a.address?.trim()) return err('املأ الاسم ورقم موبايل صحيح والعنوان');
+        if (!Array.isArray(a.items) || !a.items.length) return err('السلة فاضية');
+        const items = [];
+        for (const item of a.items) {
+          const p = state.products.find((x) => x.id === item.productId && x.storeId === store.id && x.active !== false);
+          if (!p) return err('فيه منتج مش متاح دلوقتي');
+          const qty = Math.max(1, parseInt(item.qty) || 1);
+          if (p.stock != null && qty > p.stock) return err(`المتاح من «${p.name}» هو ${p.stock} بس`);
+          items.push({ productId: p.id, name: p.name, price: p.price, cost: p.cost || 0, qty });
+        }
+        const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
+        let discount = 0, couponCode = null;
+        if (a.couponCode) {
+          const c = state.coupons.find((x) => x.storeId === store.id && x.code === String(a.couponCode).toUpperCase() && x.active);
+          if (!c || (c.expiresAt && new Date(c.expiresAt) < new Date()) || (c.maxUses && c.used >= c.maxUses) || subtotal < (c.minSubtotal || 0)) return err('الكوبون مش صالح');
+          discount = c.type === 'percent' ? Math.round(subtotal * c.value / 100) : Math.min(c.value, subtotal);
+          couponCode = c.code; c.used = (c.used || 0) + 1;
+        }
+        const deliveryFee = store.settings.deliveryFee || 0;
+        const order = {
+          id: uid(), number: ++state.seq.order, storeId: store.id,
+          customerName: a.customerName.trim(), customerPhone: cleanPhone(a.customerPhone), address: a.address.trim(),
+          items, subtotal, discount, couponCode, deliveryFee, total: subtotal - discount + deliveryFee,
+          paymentMethod: a.paymentMethod || 'cod', paid: false, status: 'new',
+          shipment: { status: 'received', carrier: '', trackingNumber: '', trackingUrl: '', expected: '', events: [{ status: 'received', at: now() }] },
+          createdAt: now(),
+        };
+        for (const i of items) { const p = state.products.find((x) => x.id === i.productId); if (p.stock != null) p.stock -= i.qty; }
+        state.orders.unshift(order);
+        await saveState(state);
+        return ok({ order: { number: order.number, total: order.total } });
+      }
+
+      case 'track': {
+        const order = state.orders.find((o) => o.number === parseInt(a.number) && o.customerPhone === cleanPhone(a.phone));
+        if (!order) return err('مش لاقيين طلب بالبيانات دي، اتأكد من رقم الطلب والموبايل', 404);
+        const store = state.stores.find((s) => s.id === order.storeId);
+        return ok({ order: { number: order.number, status: order.status, total: order.total, items: order.items, shipment: order.shipment, storeName: store?.name, storeWhatsapp: store?.whatsapp, createdAt: order.createdAt } });
+      }
+
+      case 'review': {
+        const order = state.orders.find((o) => o.number === parseInt(a.number) && o.customerPhone === cleanPhone(a.phone));
+        if (!order) return err('التقييم متاح للي اشترى فعلًا: اتأكد من رقم الطلب والموبايل', 404);
+        const rating = Math.min(5, Math.max(1, parseInt(a.rating) || 5));
+        state.reviews.unshift({ id: uid(), storeId: order.storeId, orderNumber: order.number, customerName: order.customerName, rating, comment: String(a.comment || '').slice(0, 500), hidden: false, createdAt: now() });
+        await saveState(state);
+        return ok();
+      }
+
+      case 'validateCoupon': {
+        const store = storeByHandle(a.handle);
+        const c = state.coupons.find((x) => x.storeId === store?.id && x.code === String(a.code || '').toUpperCase() && x.active);
+        if (!c) return err('الكوبون مش صالح');
+        return ok({ coupon: { code: c.code, type: c.type, value: c.value, minSubtotal: c.minSubtotal || 0 } });
+      }
+
+      // ---- Seller actions ----
+      case 'updateSettings': {
+        const s = requireSeller();
+        if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
+        if (a.name) s.name = a.name.trim();
+        if (a.whatsapp) s.whatsapp = cleanPhone(a.whatsapp);
+        Object.assign(s.settings, {
+          description: a.description ?? s.settings.description,
+          deliveryFee: Number(a.deliveryFee ?? s.settings.deliveryFee) || 0,
+          vodafone: a.vodafone ?? s.settings.vodafone,
+          instapay: a.instapay ?? s.settings.instapay,
+        });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'saveProduct': {
+        const s = requireSeller();
+        const existing = a.id ? state.products.find((p) => p.id === a.id && p.storeId === s.id) : null;
+        if (!existing && !isPro(s) && state.products.filter((p) => p.storeId === s.id).length >= 10) return err('الخطة المجانية لحد 10 منتجات. اشترك في برو لمنتجات بدون حد');
+        const data = {
+          name: String(a.name || '').trim(), price: Number(a.price) || 0,
+          comparePrice: a.comparePrice ? Number(a.comparePrice) : null,
+          cost: Number(a.cost) || 0, stock: a.stock === '' || a.stock == null ? null : Number(a.stock),
+          lowStockAt: Number(a.lowStockAt) || 5, category: a.category || 'عام',
+          description: a.description || '', image: a.image || '', active: a.active !== false,
+        };
+        if (!data.name || data.price <= 0) return err('اكتب اسم المنتج وسعر صحيح');
+        if (existing) Object.assign(existing, data);
+        else state.products.unshift({ id: uid(), storeId: s.id, createdAt: now(), ...data });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'deleteProduct': {
+        const s = requireSeller();
+        state.products = state.products.filter((p) => !(p.id === a.id && p.storeId === s.id));
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'restock': {
+        const s = requireSeller();
+        const p = state.products.find((x) => x.id === a.id && x.storeId === s.id);
+        if (p) p.stock = (p.stock || 0) + (Number(a.qty) || 10);
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'updateOrder': {
+        const s = requireSeller();
+        const o = state.orders.find((x) => x.id === a.id && x.storeId === s.id);
+        if (!o) return err('الطلب مش موجود', 404);
+        const wasCancelled = ['cancelled', 'returned'].includes(o.status);
+        if (a.status) o.status = a.status;
+        if (a.paid != null) o.paid = Boolean(a.paid);
+        if (a.shipment) {
+          const prev = o.shipment.status;
+          Object.assign(o.shipment, a.shipment);
+          if (a.shipment.status && a.shipment.status !== prev) o.shipment.events.push({ status: a.shipment.status, at: now() });
+        }
+        const nowCancelled = ['cancelled', 'returned'].includes(o.status);
+        if (nowCancelled && !wasCancelled) for (const i of o.items) { const p = state.products.find((x) => x.id === i.productId); if (p && p.stock != null) p.stock += i.qty; }
+        if (!nowCancelled && wasCancelled) for (const i of o.items) { const p = state.products.find((x) => x.id === i.productId); if (p && p.stock != null) p.stock -= i.qty; }
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'saveCoupon': {
+        const s = requireSeller();
+        if (!isPro(s)) return err('الكوبونات ضمن خطة برو');
+        const code = String(a.code || '').toUpperCase().trim();
+        if (!code) return err('اكتب كود الكوبون');
+        state.coupons.unshift({ id: uid(), storeId: s.id, code, type: a.type === 'percent' ? 'percent' : 'amount', value: Number(a.value) || 0, minSubtotal: Number(a.minSubtotal) || 0, maxUses: a.maxUses ? Number(a.maxUses) : null, used: 0, expiresAt: a.expiresAt || null, active: true, createdAt: now() });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'deleteCoupon': {
+        const s = requireSeller();
+        state.coupons = state.coupons.filter((c) => !(c.id === a.id && c.storeId === s.id));
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'saveMarketingPost': {
+        const s = requireSeller();
+        state.marketingPosts.unshift({ id: uid(), storeId: s.id, text: String(a.text || ''), status: a.status || 'draft', scheduledAt: a.scheduledAt || null, createdAt: now() });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'updateMarketingPost': {
+        const s = requireSeller();
+        const m = state.marketingPosts.find((x) => x.id === a.id && x.storeId === s.id);
+        if (m) m.status = a.status;
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'hideReview': {
+        const s = requireSeller();
+        const r = state.reviews.find((x) => x.id === a.id && x.storeId === s.id);
+        if (r) r.hidden = true;
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'requestSubscription': {
+        const s = requireSeller();
+        if (!a.transferRef?.trim()) return err('اكتب رقم أو مرجع التحويل');
+        const amount = s.discountAvailable ? 75 : 149;
+        state.subscriptionRequests.unshift({ id: uid(), storeId: s.id, amount, transferRef: a.transferRef.trim(), status: 'pending', createdAt: now() });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      // ---- Owner actions ----
+      case 'setPlatform': {
+        requireOwner();
+        Object.assign(state.platform, { vodafone: a.vodafone || '', instapay: a.instapay || '', supportWhatsapp: a.supportWhatsapp || '' });
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'decideSubscription': {
+        requireOwner();
+        const r = state.subscriptionRequests.find((x) => x.id === a.id);
+        if (!r) return err('الطلب مش موجود', 404);
+        r.status = a.approve ? 'approved' : 'rejected'; r.reason = a.reason || '';
+        if (a.approve) {
+          const s = state.stores.find((x) => x.id === r.storeId);
+          s.plan = 'pro';
+          const base = s.planExpires && new Date(s.planExpires) > new Date() ? new Date(s.planExpires) : new Date();
+          s.planExpires = new Date(base.getTime() + 30 * 864e5).toISOString();
+          if (s.discountAvailable) s.discountAvailable = false;
+          const ref = state.referrals.find((x) => x.inviteeStoreId === s.id && !x.rewarded);
+          if (ref) {
+            ref.rewarded = true;
+            const inviter = state.stores.find((x) => x.id === ref.inviterStoreId);
+            if (inviter) {
+              inviter.plan = 'pro';
+              const b = inviter.planExpires && new Date(inviter.planExpires) > new Date() ? new Date(inviter.planExpires) : new Date();
+              inviter.planExpires = new Date(b.getTime() + 30 * 864e5).toISOString();
+            }
+          }
+        }
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'setPlan': {
+        requireOwner();
+        const s = state.stores.find((x) => x.id === a.storeId);
+        if (s) { s.plan = a.plan; s.planExpires = a.plan === 'pro' ? new Date(Date.now() + 30 * 864e5).toISOString() : null; }
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'resetSellerPin': {
+        requireOwner();
+        const s = state.stores.find((x) => x.id === a.storeId);
+        if (!s) return err('المتجر مش موجود', 404);
+        s.pinHash = hashSecret(a.newPin);
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      default: return err('إجراء غير معروف');
+    }
+  } catch (e) {
+    return err(e.message || 'حصلت مشكلة، حاول تاني', 500);
+  }
+}
