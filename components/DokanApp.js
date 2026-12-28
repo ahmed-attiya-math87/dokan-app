@@ -1,0 +1,563 @@
+'use client';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+const money = (n) => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
+const ORDER_STATUS = { new: 'جديد', confirmed: 'اتأكد', shipped: 'اتشحن', delivered: 'اتسلّم', cancelled: 'ملغي', returned: 'مرتجع' };
+const SHIP_STATUS = { received: 'تم الاستلام', preparing: 'جاري التجهيز', shipped: 'اتشحن', out: 'خرج للتوصيل', delivered: 'تم التسليم' };
+
+async function api(action, payload = {}, token) {
+  const res = await fetch('/api/dokan', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, token: token || localStorage.getItem('dokan-token') || undefined, ...payload }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) throw new Error(data.error || 'حصلت مشكلة في الاتصال، حاول تاني');
+  return data;
+}
+
+export default function DokanApp({ initialHandle = null, joinRef = null }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [handle, setHandle] = useState(initialHandle);
+  const [tab, setTab] = useState(initialHandle ? 'store' : 'directory');
+  const [search, setSearch] = useState('');
+  const [cart, setCart] = useState({});
+  const [seenOrders, setSeenOrders] = useState(() => Number(localStorageSafe('dokan-seen-orders')) || 0);
+  const [authTick, setAuthTick] = useState(0);
+
+  function localStorageSafe(k) { try { return localStorage.getItem(k); } catch { return null; } }
+
+  const refresh = useCallback(async () => {
+    try { const d = await api('getState'); setState(d.state); } catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { refresh(); }, [refresh, authTick]);
+
+  const myHandle = typeof window !== 'undefined' ? localStorageSafe('dokan-my-handle') : null;
+  const isOwner = typeof window !== 'undefined' && localStorageSafe('dokan-role') === 'owner';
+  const myStore = state?.stores.find((s) => s.handle === myHandle);
+  const store = state?.stores.find((s) => s.handle === handle);
+  const newOrders = myStore ? state.orders.filter((o) => o.storeId === myStore.id && o.status === 'new').length : 0;
+
+  // Poll for new orders while admin is open
+  const prevNew = useRef(0);
+  useEffect(() => {
+    const t = setInterval(refresh, 20000);
+    return () => clearInterval(t);
+  }, [refresh]);
+  useEffect(() => {
+    if (newOrders > prevNew.current && prevNew.current >= 0 && myStore) setNotice(`عندك ${newOrders} طلب جديد مستني تأكيدك`);
+    prevNew.current = newOrders;
+  }, [newOrders, myStore]);
+
+  const act = async (action, payload) => {
+    setError('');
+    try {
+      const d = await api(action, payload);
+      if (d.state) setState(d.state); else await refresh();
+      return d;
+    } catch (e) { setError(e.message); throw e; }
+  };
+
+  if (!state) return <main className="wrap"><p className="muted">بنحمّل دكان…</p>{error && <p className="alert">{error}</p>}</main>;
+
+  const visibleStores = state.stores.filter((s) =>
+    state.products.some((p) => p.storeId === s.id) || s.handle === myHandle)
+    .filter((s) => !search || s.name.includes(search) || s.handle.includes(search.toLowerCase()));
+
+  return (
+    <main className="wrap">
+      <header className="hero">
+        <a href="/" className="brand"><span className="logo">د</span><span><strong>دكان</strong><small>متجرك على واتساب</small></span></a>
+        <nav>
+          <button onClick={() => { setTab('directory'); setHandle(null); history.pushState(null, '', '/'); }}>المتاجر</button>
+          <button onClick={() => setTab('pricing')}>الأسعار</button>
+          <button onClick={() => setTab('track')}>تتبع الشحنة</button>
+          {myStore && <button onClick={() => { setHandle(myStore.handle); setTab('admin'); }}>إدارة متجري{newOrders > 0 && <span className="badge">{newOrders}</span>}</button>}
+          {!myStore && <button className="primary" onClick={() => setTab('create')}>اعمل متجرك مجانًا</button>}
+        </nav>
+      </header>
+
+      {!state.persistent && <p className="warn">وضع تجريبي محلي: البيانات مش محفوظة دائمًا لحد ما تربط Supabase (شوف README).</p>}
+      {error && <p className="alert">{error}</p>}
+      {notice && <p className="notice" onClick={() => setNotice('')}>{notice} ✕</p>}
+
+      {tab === 'directory' && (
+        <section>
+          <h1>بيع على واتساب من غير ما تبعت صور وأسعار كل مرة</h1>
+          <p className="muted">رابط متجر خاص بيك، طلبات واتساب جاهزة، دفع وتتبع شحنة ومخزون وتقارير أرباح. مجاني لحد 10 منتجات.</p>
+          <input className="search" placeholder="دوّر على متجر بالاسم أو الرابط…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <div className="grid">
+            {visibleStores.map((s) => {
+              const reviews = state.reviews.filter((r) => r.storeId === s.id);
+              const avg = reviews.length ? (reviews.reduce((a, r) => a + r.rating, 0) / reviews.length).toFixed(1) : null;
+              return (
+                <a key={s.id} className="card store-card" href={`/s/${s.handle}`}>
+                  <span className="avatar">{s.name.slice(0, 1)}</span>
+                  <strong>{s.name}</strong>
+                  <small>/{s.handle}{avg ? ` · ★ ${avg} (${reviews.length})` : ''}</small>
+                  <p className="muted">{s.settings.description || 'دفع عند الاستلام · توصيل · طلب واتساب'}</p>
+                </a>
+              );
+            })}
+          </div>
+          {visibleStores.length === 0 && <p className="muted">مفيش متاجر مطابقة. اعمل أول متجر مجانًا.</p>}
+          <OwnerPanel state={state} act={act} isOwner={isOwner} onAuth={() => setAuthTick((t) => t + 1)} />
+        </section>
+      )}
+
+      {tab === 'create' && <CreateStore act={act} joinRef={joinRef} onDone={(h) => { setHandle(h); setTab('admin'); setAuthTick((t) => t + 1); }} />}
+      {tab === 'pricing' && <Pricing state={state} myStore={myStore} act={act} goCreate={() => setTab('create')} />}
+      {tab === 'track' && <Track />}
+      {tab === 'store' && store && (
+        <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} />
+      )}
+      {tab === 'store' && !store && <p className="alert">المتجر ده مش موجود. <a href="/">ارجع للمتاجر</a></p>}
+      {tab === 'admin' && (
+        myStore ? <Admin state={state} store={myStore} act={act} newOrders={newOrders} />
+          : <SellerLogin act={act} onDone={(h) => { setHandle(h); setAuthTick((t) => t + 1); }} />
+      )}
+      {tab !== 'admin' && !myStore && tab !== 'create' && (
+        <p className="muted center"><button className="link" onClick={() => setTab('admin')}>عندك متجر؟ سجل دخول كبائع</button></p>
+      )}
+      <footer className="muted center">دكان — متجرك على واتساب · مجاني لحد 10 منتجات · برو 149 ج.م/شهر</footer>
+    </main>
+  );
+}
+
+function CreateStore({ act, joinRef, onDone }) {
+  const [f, setF] = useState({ name: '', handle: '', whatsapp: '', whatsappConfirm: '', pin: '', referralCode: joinRef || '' });
+  const [recovery, setRecovery] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  if (recovery) return (
+    <section className="card narrow"><h2>متجرك اتعمل 🎉</h2>
+      <p>كود الاسترجاع بتاعك: <strong dir="ltr">{recovery}</strong></p>
+      <p className="muted">احفظه في مكان آمن، هو اللي هيرجعلك الرقم السري لو ضاع.</p>
+      <button className="primary" onClick={() => onDone(f.handle.toLowerCase())}>روح لإدارة متجرك</button></section>
+  );
+  return (
+    <form className="card narrow" onSubmit={async (e) => {
+      e.preventDefault();
+      const d = await act('createStore', f).catch(() => null);
+      if (d) { localStorage.setItem('dokan-token', d.token); localStorage.setItem('dokan-my-handle', d.handle); localStorage.setItem('dokan-role', 'seller'); setRecovery(d.recoveryCode); }
+    }}>
+      <h2>اعمل متجرك مجانًا</h2>
+      <label>اسم المتجر<input required value={f.name} onChange={set('name')} /></label>
+      <label>رابط المتجر (إنجليزي)<span className="hint" dir="ltr">/s/</span><input required dir="ltr" placeholder="ahmed-store" value={f.handle} onChange={set('handle')} /></label>
+      <label>رقم واتساب المتجر<input required inputMode="tel" placeholder="01xxxxxxxxx" value={f.whatsapp} onChange={set('whatsapp')} /></label>
+      <label>تأكيد رقم الواتساب<input required inputMode="tel" value={f.whatsappConfirm} onChange={set('whatsappConfirm')} /></label>
+      <label>رقم سري للدخول<input required type="password" value={f.pin} onChange={set('pin')} /></label>
+      <label>كود دعوة (اختياري)<input dir="ltr" value={f.referralCode} onChange={set('referralCode')} /></label>
+      <button className="primary big">اعمل المتجر</button>
+    </form>
+  );
+}
+
+function SellerLogin({ act, onDone }) {
+  const [f, setF] = useState({ handle: '', pin: '', recoveryCode: '', newPin: '' });
+  const [mode, setMode] = useState('login');
+  const [recovery, setRecovery] = useState('');
+  return (
+    <form className="card narrow" onSubmit={async (e) => {
+      e.preventDefault();
+      const d = await act(mode === 'login' ? 'login' : 'recover', f).catch(() => null);
+      if (d) {
+        localStorage.setItem('dokan-token', d.token); localStorage.setItem('dokan-my-handle', d.handle); localStorage.setItem('dokan-role', 'seller');
+        if (d.recoveryCode) setRecovery(d.recoveryCode); else onDone(d.handle);
+      }
+    }}>
+      <h2>دخول البائع</h2>
+      {recovery && <p className="notice">كود الاسترجاع الجديد: <strong dir="ltr">{recovery}</strong> — احفظه، وبعدين <button type="button" className="link" onClick={() => onDone(f.handle)}>ادخل</button></p>}
+      <label>رابط المتجر<input required dir="ltr" value={f.handle} onChange={(e) => setF({ ...f, handle: e.target.value })} /></label>
+      {mode === 'login'
+        ? <label>الرقم السري<input required type="password" value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value })} /></label>
+        : <><label>كود الاسترجاع<input required dir="ltr" value={f.recoveryCode} onChange={(e) => setF({ ...f, recoveryCode: e.target.value })} /></label>
+          <label>رقم سري جديد<input required type="password" value={f.newPin} onChange={(e) => setF({ ...f, newPin: e.target.value })} /></label></>}
+      <button className="primary big">{mode === 'login' ? 'دخول' : 'استرجاع'}</button>
+      <button type="button" className="link" onClick={() => setMode(mode === 'login' ? 'recover' : 'login')}>
+        {mode === 'login' ? 'نسيت الرقم السري؟' : 'رجوع للدخول'}</button>
+    </form>
+  );
+}
+
+function StoreView({ state, store, cart, setCart, act }) {
+  const products = state.products.filter((p) => p.storeId === store.id && p.active !== false);
+  const reviews = state.reviews.filter((r) => r.storeId === store.id);
+  const avg = reviews.length ? (reviews.reduce((a, r) => a + r.rating, 0) / reviews.length).toFixed(1) : null;
+  const offers = products.filter((p) => p.comparePrice > p.price).sort((a, b) => (b.comparePrice - b.price) - (a.comparePrice - a.price));
+  const orderCounts = {};
+  state.orders.filter((o) => o.storeId === store.id).forEach((o) => o.items.forEach((i) => { orderCounts[i.productId] = (orderCounts[i.productId] || 0) + i.qty; }));
+  const popular = [...products].sort((a, b) => (orderCounts[b.id] || 0) - (orderCounts[a.id] || 0)).filter((p) => orderCounts[p.id]).slice(0, 4);
+  const [checkout, setCheckout] = useState({ customerName: '', customerPhone: '', address: '', paymentMethod: 'cod', couponCode: '' });
+  const [coupon, setCoupon] = useState(null);
+  const [done, setDone] = useState(null);
+  const [cat, setCat] = useState('الكل');
+  const [q, setQ] = useState('');
+  const cats = ['الكل', ...new Set(products.map((p) => p.category || 'عام'))];
+  const shown = products.filter((p) => (cat === 'الكل' || p.category === cat) && (!q || p.name.includes(q)));
+  const cartItems = Object.entries(cart).map(([id, qty]) => ({ p: products.find((x) => x.id === id), qty })).filter((x) => x.p && x.qty > 0);
+  const subtotal = cartItems.reduce((s, x) => s + x.p.price * x.qty, 0);
+  const discount = coupon ? (coupon.type === 'percent' ? Math.round(subtotal * coupon.value / 100) : Math.min(coupon.value, subtotal)) : 0;
+  const total = subtotal - discount + (store.settings.deliveryFee || 0);
+  const add = (id, d) => setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + d) }));
+  const suggestions = products.filter((p) => !cart[p.id]).slice(0, 3);
+
+  const productCard = (p) => (
+    <article key={p.id} className="card product">
+      {p.image ? <img src={p.image} alt={p.name} /> : <div className="img-placeholder">{p.name.slice(0, 1)}</div>}
+      <strong>{p.name}</strong>
+      <p className="muted">{p.description}</p>
+      <p><b>{money(p.price)}</b>{p.comparePrice > p.price && <> <s>{money(p.comparePrice)}</s> <span className="save">وفّر {money(p.comparePrice - p.price)}</span></>}</p>
+      {p.stock != null && p.stock <= (p.lowStockAt || 5) && p.stock > 0 && <p className="warn-inline">فاضل {p.stock} بس</p>}
+      {p.stock === 0 ? <p className="alert-inline">خلصان</p> : (
+        <div className="qty">
+          <button aria-label={`قلل ${p.name}`} onClick={() => add(p.id, -1)}>−</button>
+          <span>{cart[p.id] || 0}</span>
+          <button aria-label={`زوّد ${p.name}`} onClick={() => add(p.id, 1)}>+</button>
+        </div>)}
+    </article>
+  );
+
+  if (done) {
+    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\nالإجمالي عند الاستلام: ${money(done.total)}\nالاسم: ${checkout.customerName}\nالعنوان: ${checkout.address}\nالدفع: ${{ cod: 'عند الاستلام', vodafone: 'فودافون كاش', instapay: 'إنستاباي' }[checkout.paymentMethod]}`);
+    return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
+      <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
+      <p>الإجمالي: {money(done.total)}</p>
+      <a className="primary big btn" target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${msg}`}>ابعت الطلب واتساب للبائع</a>
+      <ReviewForm act={act} /></section>;
+  }
+
+  return (
+    <section>
+      <div className="store-hero">
+        <span className="avatar big-avatar">{store.name.slice(0, 1)}</span>
+        <div><h1>{store.name}</h1>
+          <p>{store.settings.description}</p>
+          <p className="chips"><span>دفع عند الاستلام</span><span>توصيل {money(store.settings.deliveryFee)}</span><span>طلب واتساب</span>{avg && <span>★ {avg} ({reviews.length} تقييم)</span>}</p>
+        </div>
+      </div>
+      <input className="search" placeholder="دوّر على منتج…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="chips">{cats.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{c}</button>)}</div>
+      {offers.length > 0 && <><h2>عروض المتجر</h2><div className="grid">{offers.map(productCard)}</div></>}
+      {popular.length > 0 && <><h2>الأكثر طلبًا عندنا</h2><div className="grid">{popular.map(productCard)}</div></>}
+      <h2>كل المنتجات</h2>
+      <div className="grid">{shown.map(productCard)}</div>
+      {shown.length === 0 && <p className="muted">مفيش منتجات مطابقة.</p>}
+
+      {cartItems.length > 0 && (
+        <form className="card" onSubmit={async (e) => {
+          e.preventDefault();
+          const d = await act('placeOrder', { handle: store.handle, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => null);
+          if (d) setDone(d.order);
+        }}>
+          <h2>السلة وإتمام الطلب</h2>
+          {cartItems.map((x) => <p key={x.p.id}>{x.p.name} × {x.qty} = {money(x.p.price * x.qty)}</p>)}
+          {suggestions.length > 0 && <><h3>ممكن يعجبك كمان</h3><div className="grid small">{suggestions.map(productCard)}</div></>}
+          <div className="row">
+            <input placeholder="كود خصم" value={checkout.couponCode} onChange={(e) => setCheckout({ ...checkout, couponCode: e.target.value })} />
+            <button type="button" onClick={async () => { const d = await act('validateCoupon', { handle: store.handle, code: checkout.couponCode }).catch(() => null); if (d) setCoupon(d.coupon); }}>طبّق</button>
+          </div>
+          {coupon && <p className="notice">اتطبق خصم {money(discount)}</p>}
+          <label>الاسم<input required value={checkout.customerName} onChange={(e) => setCheckout({ ...checkout, customerName: e.target.value })} /></label>
+          <label>رقم الموبايل<input required inputMode="tel" value={checkout.customerPhone} onChange={(e) => setCheckout({ ...checkout, customerPhone: e.target.value })} /></label>
+          <label>العنوان<input required value={checkout.address} onChange={(e) => setCheckout({ ...checkout, address: e.target.value })} /></label>
+          <label>طريقة الدفع<select value={checkout.paymentMethod} onChange={(e) => setCheckout({ ...checkout, paymentMethod: e.target.value })}>
+            <option value="cod">عند الاستلام</option>
+            {store.settings.vodafone && <option value="vodafone">فودافون كاش</option>}
+            {store.settings.instapay && <option value="instapay">إنستاباي</option>}
+          </select></label>
+          {checkout.paymentMethod === 'vodafone' && <p>حوّل على فودافون كاش: <strong>{store.settings.vodafone}</strong> <button type="button" onClick={() => navigator.clipboard.writeText(store.settings.vodafone)}>نسخ</button></p>}
+          {checkout.paymentMethod === 'instapay' && <p>حوّل إنستاباي: <strong>{store.settings.instapay}</strong> <button type="button" onClick={() => navigator.clipboard.writeText(store.settings.instapay)}>نسخ</button></p>}
+          <p>المجموع {money(subtotal)} − خصم {money(discount)} + توصيل {money(store.settings.deliveryFee)} = <strong>{money(total)}</strong></p>
+          <button className="primary big">أكّد الطلب</button>
+        </form>
+      )}
+
+      {reviews.length > 0 && <section><h2>تقييمات العملاء</h2>
+        {reviews.map((r) => <p key={r.id} className="card">{'★'.repeat(r.rating)} {r.comment} <small className="muted">— {r.customerName}</small></p>)}
+      </section>}
+    </section>
+  );
+}
+
+function ReviewForm({ act }) {
+  const [f, setF] = useState({ number: '', phone: '', rating: 5, comment: '' });
+  const [done, setDone] = useState(false);
+  if (done) return <p className="notice">شكرًا على تقييمك ❤️</p>;
+  return <form onSubmit={async (e) => { e.preventDefault(); const d = await act('review', f).catch(() => null); if (d) setDone(true); }}>
+    <h3>قيّم تجربتك بعد الاستلام</h3>
+    <label>رقم الطلب<input required inputMode="numeric" value={f.number} onChange={(e) => setF({ ...f, number: e.target.value })} /></label>
+    <label>رقم موبايلك<input required inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+    <label>التقييم<select value={f.rating} onChange={(e) => setF({ ...f, rating: e.target.value })}>{[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{'★'.repeat(n)}</option>)}</select></label>
+    <label>تعليق<input value={f.comment} onChange={(e) => setF({ ...f, comment: e.target.value })} /></label>
+    <button>ابعت التقييم</button></form>;
+}
+
+function Track() {
+  const [f, setF] = useState({ number: '', phone: '' });
+  const [order, setOrder] = useState(null);
+  const [error, setError] = useState('');
+  return <section className="card narrow"><h2>تتبع الشحنة</h2>
+    <form onSubmit={async (e) => {
+      e.preventDefault(); setError('');
+      try { const d = await api('track', f); setOrder(d.order); } catch (err) { setError(err.message); setOrder(null); }
+    }}>
+      <label>رقم الطلب<input required inputMode="numeric" value={f.number} onChange={(e) => setF({ ...f, number: e.target.value })} /></label>
+      <label>رقم موبايلك<input required inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+      <button className="primary big">تتبع</button></form>
+    {error && <p className="alert">{error}</p>}
+    {order && <div><h3>طلب {order.number} — {order.storeName}</h3>
+      <ol className="timeline">{Object.entries(SHIP_STATUS).map(([k, label]) => {
+        const keys = Object.keys(SHIP_STATUS);
+        const reached = keys.indexOf(k) <= keys.indexOf(order.shipment.status);
+        return <li key={k} className={reached ? 'done' : ''}>{reached ? '✓' : '○'} {label}</li>;
+      })}</ol>
+      {order.shipment.carrier && <p>شركة الشحن: {order.shipment.carrier} · رقم التتبع: {order.shipment.trackingNumber}</p>}
+      {order.shipment.trackingUrl && <p><a href={order.shipment.trackingUrl} target="_blank" rel="noreferrer">تتبع على موقع شركة الشحن</a></p>}
+      {order.shipment.expected && <p>التوصيل المتوقع: {order.shipment.expected}</p>}
+      <p>الإجمالي: {money(order.total)}</p></div>}
+  </section>;
+}
+
+function Pricing({ state, myStore, act, goCreate }) {
+  const [ref, setRef] = useState('');
+  const price = myStore?.discountAvailable ? 75 : 149;
+  const storeUrl = myStore ? `${location.origin}/s/${myStore.handle}` : '';
+  const joinUrl = myStore ? `${location.origin}/?join=${myStore.handle}` : '';
+  return <section><h1>الأسعار</h1>
+    <div className="grid">
+      <article className="card"><h2>مجاني</h2><p className="price">0 ج.م</p>
+        <ul><li>لحد 10 منتجات</li><li>طلبات واتساب جاهزة</li><li>دفع عند الاستلام وفودافون كاش وإنستاباي</li><li>تتبع شحنة ومخزون وتقييمات</li><li>رابط إحالة</li></ul>
+        {!myStore && <button className="primary" onClick={goCreate}>ابدأ مجانًا</button>}</article>
+      <article className="card pro"><h2>برو</h2>
+        <p className="price">{myStore?.discountAvailable && <s>149</s>} {price} ج.م/شهر</p>
+        {myStore?.discountAvailable && <p className="notice">خصم الدعوة على أول شهر</p>}
+        <ul><li>منتجات بدون حد</li><li>كوبونات خصم</li><li>تقارير أرباح</li><li>تصدير الطلبات إكسل</li><li>كل مميزات المجاني</li></ul>
+        {myStore?.pro ? <p className="notice">انت على برو{myStore.planExpires ? ` لحد ${new Date(myStore.planExpires).toLocaleDateString('ar-EG')}` : ''}</p>
+          : myStore ? <>
+            {state.platform.vodafone || state.platform.instapay
+              ? <p>حوّل {price} ج.م على {state.platform.vodafone && <>فودافون كاش <strong>{state.platform.vodafone}</strong></>} {state.platform.instapay && <>أو إنستاباي <strong>{state.platform.instapay}</strong></>} وبعدين ابعت طلب التفعيل برقم التحويل.</p>
+              : <p className="warn">حسابات استلام الاشتراك لسه ما اتضبطتش من صاحب المنصة.</p>}
+            <div className="row"><input placeholder="رقم/مرجع التحويل" value={ref} onChange={(e) => setRef(e.target.value)} />
+              <button className="primary" onClick={() => act('requestSubscription', { transferRef: ref })}>طلب تفعيل برو</button></div>
+          </> : <button className="primary" onClick={goCreate}>اعمل متجرك الأول</button>}
+      </article>
+    </div>
+    {myStore && <article className="card"><h2>رابط متجرك ورابط الدعوة</h2>
+      <p>رابط متجرك: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ الرابط الكامل</button></p>
+      <p>ادعُ تاجر تاني: اللي يسجل من رابطك ياخد أول شهر برو بـ75 بدل 149، وانت تكسب 30 يوم برو مجانًا أول ما يدفع.</p>
+      <p><a href={joinUrl}>{joinUrl}</a> <button onClick={() => navigator.clipboard.writeText(joinUrl)}>نسخ رابط الدعوة</button>{' '}
+        <a target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`اعمل متجرك على دكان من رابطي وخد أول شهر برو بـ75 بدل 149: ${joinUrl}`)}`}>ابعت واتساب</a></p>
+    </article>}
+  </section>;
+}
+
+function Admin({ state, store, act, newOrders }) {
+  const products = state.products.filter((p) => p.storeId === store.id);
+  const orders = state.orders.filter((o) => o.storeId === store.id);
+  const coupons = state.coupons.filter((c) => c.storeId === store.id);
+  const reviews = state.reviews.filter((r) => r.storeId === store.id);
+  const posts = state.marketingPosts.filter((m) => m.storeId === store.id);
+  const low = products.filter((p) => p.stock != null && p.stock <= (p.lowStockAt || 5));
+  const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '' });
+  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay });
+  const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
+  const [period, setPeriod] = useState(30);
+  const [postText, setPostText] = useState('');
+  const [postWhen, setPostWhen] = useState('');
+  const storeUrl = `${location.origin}/s/${store.handle}`;
+
+  const report = useMemo(() => {
+    const since = period === 0 ? 0 : Date.now() - period * 864e5;
+    const os = orders.filter((o) => new Date(o.createdAt).getTime() >= since && o.status === 'delivered');
+    const sales = os.reduce((s, o) => s + o.total, 0);
+    const cost = os.reduce((s, o) => s + o.items.reduce((a, i) => a + (i.cost || 0) * i.qty, 0), 0);
+    const byPay = {};
+    orders.forEach((o) => { byPay[o.paymentMethod] = (byPay[o.paymentMethod] || 0) + (o.paid ? o.total : 0); });
+    const unpaid = orders.filter((o) => !o.paid && o.status !== 'cancelled').reduce((s, o) => s + o.total, 0);
+    return { sales, cost, profit: sales - cost, byPay, unpaid, count: os.length };
+  }, [orders, period]);
+
+  const exportCsv = () => {
+    const rows = [['رقم الطلب', 'العميل', 'الموبايل', 'العنوان', 'الإجمالي', 'الدفع', 'مدفوع', 'الحالة', 'التاريخ'],
+      ...orders.map((o) => [o.number, o.customerName, o.customerPhone, o.address, o.total, o.paymentMethod, o.paid ? 'نعم' : 'لا', ORDER_STATUS[o.status], o.createdAt])];
+    const csv = '\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'orders.csv'; a.click();
+  };
+
+  const genPost = (type) => {
+    const p = products[0];
+    const texts = {
+      offer: p ? `عرض من ${store.name} 🔥\n${p.name} بـ${money(p.price)}${p.comparePrice ? ` بدل ${money(p.comparePrice)}` : ''}\nاطلب من هنا: ${storeUrl}\nأو واتساب: ${store.whatsapp}` : '',
+      new: p ? `جديد عند ${store.name} ✨\n${p.name} — ${money(p.price)}\nشوفه واطلب: ${storeUrl}` : '',
+      intro: `${store.name} بقى له متجر أونلاين 🛍️\nتصفح المنتجات واطلب واتساب من هنا: ${storeUrl}\nدفع عند الاستلام وتوصيل لحد الباب.`,
+      reviews: `عملاؤنا بيقولوا إيه عن ${store.name}؟ ★\n${reviews[0] ? `«${reviews[0].comment}»` : 'جرّب بنفسك'}\nاطلب: ${storeUrl}`,
+    };
+    setPostText(texts[type] || '');
+  };
+  const due = posts.filter((m) => m.status === 'scheduled' && m.scheduledAt && new Date(m.scheduledAt) <= new Date());
+
+  return <section><h1>إدارة {store.name}</h1>
+    <p>رابط متجرك الكامل: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ</button>
+      {' '}· الخطة: {store.pro ? 'برو' : 'مجاني'} ({products.length} منتج)</p>
+    {newOrders > 0 && <p className="notice">عندك {newOrders} طلب جديد مستني تأكيدك</p>}
+    {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
+    {low.length > 0 && <div className="card"><h2>تنبيه مخزون</h2>{low.map((p) => <p key={p.id}>{p.name}: فاضل {p.stock} <button onClick={() => act('restock', { id: p.id, qty: 10 })}>+10</button></p>)}</div>}
+
+    <div className="card"><h2>الطلبات</h2>
+      {orders.length === 0 && <p className="muted">لسه مفيش طلبات. شارك رابط متجرك.</p>}
+      {orders.map((o) => <OrderRow key={o.id} o={o} act={act} />)}
+      {store.pro && orders.length > 0 && <button onClick={exportCsv}>تصدير الطلبات إكسل (CSV)</button>}
+    </div>
+
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveProduct', product).catch(() => {}); setProduct({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '' }); }}>
+      <h2>{product.id ? 'تعديل منتج' : 'إضافة منتج'}</h2>
+      <div className="grid form-grid">
+        <label>الاسم<input required value={product.name} onChange={(e) => setProduct({ ...product, name: e.target.value })} /></label>
+        <label>السعر<input required type="number" value={product.price} onChange={(e) => setProduct({ ...product, price: e.target.value })} /></label>
+        <label>السعر قبل الخصم<input type="number" value={product.comparePrice || ''} onChange={(e) => setProduct({ ...product, comparePrice: e.target.value })} /></label>
+        <label>سعر التكلفة (ليك بس)<input type="number" value={product.cost} onChange={(e) => setProduct({ ...product, cost: e.target.value })} /></label>
+        <label>الكمية بالمخزون<input type="number" value={product.stock ?? ''} onChange={(e) => setProduct({ ...product, stock: e.target.value })} /></label>
+        <label>التصنيف<input value={product.category} onChange={(e) => setProduct({ ...product, category: e.target.value })} /></label>
+        <label>رابط صورة<input dir="ltr" value={product.image} onChange={(e) => setProduct({ ...product, image: e.target.value })} /></label>
+        <label>الوصف<input value={product.description} onChange={(e) => setProduct({ ...product, description: e.target.value })} /></label>
+      </div>
+      <button className="primary">حفظ المنتج</button>
+    </form>
+
+    <div className="card"><h2>منتجاتك</h2>
+      {products.map((p) => <p key={p.id}>{p.name} — {money(p.price)}{p.stock != null ? ` · مخزون ${p.stock}` : ''}
+        {' '}<button onClick={() => setProduct(p)}>تعديل</button>
+        {' '}<button onClick={() => act('saveProduct', { ...p, active: p.active === false })}>{p.active === false ? 'إظهار' : 'تعليم خلصان/إخفاء'}</button>
+        {' '}<button onClick={() => act('deleteProduct', { id: p.id })}>حذف</button></p>)}
+    </div>
+
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('updateSettings', settings).catch(() => {}); }}>
+      <h2>بيانات المتجر والدفع</h2>
+      <div className="grid form-grid">
+        <label>اسم المتجر<input value={settings.name} onChange={(e) => setSettings({ ...settings, name: e.target.value })} /></label>
+        <label>واتساب المتجر<input value={settings.whatsapp} onChange={(e) => setSettings({ ...settings, whatsapp: e.target.value })} /></label>
+        <label>تأكيد الواتساب<input value={settings.whatsappConfirm} onChange={(e) => setSettings({ ...settings, whatsappConfirm: e.target.value })} /></label>
+        <label>رسوم التوصيل<input type="number" value={settings.deliveryFee} onChange={(e) => setSettings({ ...settings, deliveryFee: e.target.value })} /></label>
+        <label>رقم فودافون كاش<input value={settings.vodafone} onChange={(e) => setSettings({ ...settings, vodafone: e.target.value })} /></label>
+        <label>حساب إنستاباي<input value={settings.instapay} onChange={(e) => setSettings({ ...settings, instapay: e.target.value })} /></label>
+        <label>وصف المتجر<input value={settings.description} onChange={(e) => setSettings({ ...settings, description: e.target.value })} /></label>
+      </div>
+      <button className="primary">حفظ</button>
+    </form>
+
+    <div className="card"><h2>تقارير الأرباح {store.pro ? '' : '(برو)'}</h2>
+      {store.pro ? <>
+        <div className="chips">{[[1, 'النهاردة'], [7, '7 أيام'], [30, '30 يوم'], [0, 'الكل']].map(([d, l]) => <button key={d} className={period === d ? 'chip active' : 'chip'} onClick={() => setPeriod(d)}>{l}</button>)}</div>
+        <p>طلبات مسلّمة: {report.count} · مبيعات: {money(report.sales)} · تكلفة: {money(report.cost)} · <strong>صافي ربح: {money(report.profit)}</strong></p>
+        <p>لسه ما اتحصلش: {money(report.unpaid)}</p>
+      </> : <p className="muted">اشترك في برو عشان تشوف صافي الربح والمبيعات والتكلفة.</p>}
+    </div>
+
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveCoupon', coupon).catch(() => {}); }}>
+      <h2>كوبونات خصم {store.pro ? '' : '(برو)'}</h2>
+      {coupons.map((c) => <p key={c.id}>{c.code}: {c.type === 'percent' ? `${c.value}%` : money(c.value)} · اتستخدم {c.used || 0} <button type="button" onClick={() => act('deleteCoupon', { id: c.id })}>حذف</button></p>)}
+      <div className="grid form-grid">
+        <label>الكود<input dir="ltr" value={coupon.code} onChange={(e) => setCoupon({ ...coupon, code: e.target.value })} /></label>
+        <label>النوع<select value={coupon.type} onChange={(e) => setCoupon({ ...coupon, type: e.target.value })}><option value="percent">نسبة %</option><option value="amount">مبلغ</option></select></label>
+        <label>القيمة<input type="number" value={coupon.value} onChange={(e) => setCoupon({ ...coupon, value: e.target.value })} /></label>
+        <label>حد أدنى للطلب<input type="number" value={coupon.minSubtotal} onChange={(e) => setCoupon({ ...coupon, minSubtotal: e.target.value })} /></label>
+        <label>مرات الاستخدام<input type="number" value={coupon.maxUses} onChange={(e) => setCoupon({ ...coupon, maxUses: e.target.value })} /></label>
+        <label>تاريخ الانتهاء<input type="date" value={coupon.expiresAt} onChange={(e) => setCoupon({ ...coupon, expiresAt: e.target.value })} /></label>
+      </div>
+      <button className="primary">إضافة كوبون</button>
+    </form>
+
+    <div className="card"><h2>سوّق لمتجرك بمنشور جاهز</h2>
+      <div className="chips">
+        <button className="chip" onClick={() => genPost('offer')}>عرض</button>
+        <button className="chip" onClick={() => genPost('new')}>منتج جديد</button>
+        <button className="chip" onClick={() => genPost('intro')}>تعريف بالمتجر</button>
+        <button className="chip" onClick={() => genPost('reviews')}>تقييمات العملاء</button>
+      </div>
+      <textarea rows={5} value={postText} onChange={(e) => setPostText(e.target.value)} placeholder="اختار نوع المنشور وهيتولد هنا، وعدّله براحتك" />
+      <div className="row">
+        <button onClick={() => navigator.clipboard.writeText(postText)}>نسخ</button>
+        <a target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(postText)}`}>ابعت واتساب</a>
+        <button onClick={async () => { await navigator.clipboard.writeText(postText); window.open('https://www.facebook.com/groups/feed/', '_blank'); }}>انسخ وافتح جروبات فيسبوك</button>
+      </div>
+      <div className="row">
+        <input type="datetime-local" value={postWhen} onChange={(e) => setPostWhen(e.target.value)} />
+        <button onClick={() => act('saveMarketingPost', { text: postText, status: postWhen ? 'scheduled' : 'draft', scheduledAt: postWhen || null })}>{postWhen ? 'جدولة' : 'حفظ مسودة'}</button>
+      </div>
+      {posts.map((m) => <p key={m.id} className="muted">{m.status === 'scheduled' ? `مجدول ${m.scheduledAt}` : m.status} — {m.text.slice(0, 80)}…
+        {m.status !== 'published' && <button onClick={() => act('updateMarketingPost', { id: m.id, status: 'published' })}>اتنشر</button>}</p>)}
+      <p className="muted">النشر بنفسك أأمن لحسابك من أي بوت نشر تلقائي.</p>
+    </div>
+
+    {reviews.length > 0 && <div className="card"><h2>التقييمات</h2>
+      {reviews.map((r) => <p key={r.id}>{'★'.repeat(r.rating)} {r.comment} — {r.customerName} <button onClick={() => act('hideReview', { id: r.id })}>إخفاء</button></p>)}
+    </div>}
+    <button className="link" onClick={() => { localStorage.removeItem('dokan-token'); localStorage.removeItem('dokan-my-handle'); location.href = '/'; }}>تسجيل خروج</button>
+  </section>;
+}
+
+function OrderRow({ o, act }) {
+  const [ship, setShip] = useState(o.shipment);
+  return <article className="order">
+    <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
+    <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
+    <div className="row">
+      <select value={o.status} onChange={(e) => act('updateOrder', { id: o.id, status: e.target.value })}>
+        {Object.entries(ORDER_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <button onClick={() => act('updateOrder', { id: o.id, paid: !o.paid })}>{o.paid ? 'إلغاء مدفوع' : 'علّم مدفوع'}</button>
+      <a target="_blank" rel="noreferrer" href={`https://wa.me/${o.customerPhone}?text=${encodeURIComponent(`طلبك رقم ${o.number} حالته: ${SHIP_STATUS[o.shipment.status]}`)}`}>كلّم العميل واتساب</a>
+    </div>
+    <div className="row">
+      <select value={ship.status} onChange={(e) => setShip({ ...ship, status: e.target.value })}>
+        {Object.entries(SHIP_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <input placeholder="شركة الشحن" value={ship.carrier} onChange={(e) => setShip({ ...ship, carrier: e.target.value })} />
+      <input placeholder="رقم التتبع" value={ship.trackingNumber} onChange={(e) => setShip({ ...ship, trackingNumber: e.target.value })} />
+      <input placeholder="رابط تتبع الشركة" dir="ltr" value={ship.trackingUrl} onChange={(e) => setShip({ ...ship, trackingUrl: e.target.value })} />
+      <input placeholder="التوصيل المتوقع" value={ship.expected} onChange={(e) => setShip({ ...ship, expected: e.target.value })} />
+      <button onClick={() => act('updateOrder', { id: o.id, shipment: ship })}>حفظ الشحنة</button>
+    </div>
+  </article>;
+}
+
+function OwnerPanel({ state, act, isOwner, onAuth }) {
+  const [open, setOpen] = useState(false);
+  const [pin, setPin] = useState('');
+  const [platform, setPlatform] = useState(state.platform);
+  const pending = state.subscriptionRequests.filter((r) => r.status === 'pending');
+  if (!isOwner) return <section className="card narrow"><button className="link" onClick={() => setOpen(!open)}>صاحب المنصة؟</button>
+    {open && <form onSubmit={async (e) => {
+      e.preventDefault();
+      const d = await act('ownerLogin', { pin }).catch(() => null);
+      if (d) { localStorage.setItem('dokan-token', d.token); localStorage.setItem('dokan-role', 'owner'); localStorage.removeItem('dokan-my-handle'); onAuth(); }
+    }}><label>رقم صاحب المنصة<input type="password" value={pin} onChange={(e) => setPin(e.target.value)} /></label>
+      <button className="primary">دخول</button></form>}
+  </section>;
+  return <section className="card">
+    <button className="link" onClick={() => setOpen(!open)}>👑 لوحة صاحب المنصة {pending.length > 0 && <span className="badge">{pending.length}</span>} {open ? '▲' : '▼'}</button>
+    {open && <>
+      <p className="muted">دي لوحتك انت بس، التجار ما بيشوفوهاش.</p>
+      <form onSubmit={async (e) => { e.preventDefault(); await act('setPlatform', platform).catch(() => {}); }}>
+        <h3>حسابات استلام اشتراك برو</h3>
+        <label>رقم فودافون كاش<input value={platform.vodafone} onChange={(e) => setPlatform({ ...platform, vodafone: e.target.value })} /></label>
+        <label>حساب إنستاباي<input value={platform.instapay} onChange={(e) => setPlatform({ ...platform, instapay: e.target.value })} /></label>
+        <label>واتساب الدعم<input value={platform.supportWhatsapp} onChange={(e) => setPlatform({ ...platform, supportWhatsapp: e.target.value })} /></label>
+        <button className="primary">احفظ حسابات الاستلام</button>
+      </form>
+      <h3>طلبات تفعيل برو ({pending.length} مستنية مراجعة)</h3>
+      {pending.map((r) => {
+        const s = state.stores.find((x) => x.id === r.storeId);
+        return <p key={r.id}>{s?.name} (/{s?.handle}) — {money(r.amount)} — مرجع التحويل: {r.transferRef}
+          {' '}<button onClick={() => act('decideSubscription', { id: r.id, approve: true })}>موافقة وتفعيل 30 يوم</button>
+          {' '}<button onClick={() => act('decideSubscription', { id: r.id, approve: false, reason: 'التحويل مش مؤكد' })}>رفض</button></p>;
+      })}
+      <h3>كل المتاجر ({state.stores.length}) · دعوات: {state.referrals.length}</h3>
+      {state.stores.map((s) => <p key={s.id}>{s.name} (/{s.handle}) — {s.pro ? 'برو' : 'مجاني'}
+        {' '}<button onClick={() => act('setPlan', { storeId: s.id, plan: s.pro ? 'free' : 'pro' })}>{s.pro ? 'إلغاء برو' : 'تفعيل برو'}</button></p>)}
+      <button className="link" onClick={() => { localStorage.removeItem('dokan-token'); localStorage.removeItem('dokan-role'); location.reload(); }}>خروج صاحب المنصة</button>
+    </>}
+  </section>;
+}
