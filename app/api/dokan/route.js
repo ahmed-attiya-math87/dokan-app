@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { loadState, saveState, publicState, hashSecret, verifySecret, signToken, verifyToken, uid, now, isPro } from '../../../lib/server';
+import { loadState, saveState, publicState, hashSecret, verifySecret, signToken, verifyToken, uid, now, isPro, unifiedStatus, ORDER_STATUSES } from '../../../lib/server';
 
 const err = (message, status = 400) => NextResponse.json({ ok: false, error: message }, { status });
 const ok = (data = {}) => NextResponse.json({ ok: true, ...data });
@@ -14,7 +14,7 @@ export async function POST(req) {
   try {
     const { action, token, ...a } = await req.json();
     const auth = verifyToken(token);
-    const state = await loadState();
+    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || [];
     const storeByHandle = (h) => state.stores.find((s) => s.handle === String(h || '').toLowerCase().trim());
     const myStore = () => auth?.role === 'seller' ? state.stores.find((s) => s.id === auth.storeId) : null;
     const requireSeller = () => { const s = myStore(); if (!s) throw new Error('لازم تسجل دخول كبائع الأول'); return s; };
@@ -23,6 +23,17 @@ export async function POST(req) {
     switch (action) {
       case 'getState': return ok({ state: publicState(state, auth) });
 
+      case 'requestWhatsappCode': {
+        if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب مش صحيح');
+        const phone = cleanPhone(a.whatsapp);
+        if (state.stores.some((x) => !x.demo && cleanPhone(x.whatsapp) === phone)) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        state.pendingVerifications = state.pendingVerifications.filter((v) => v.phone !== phone && new Date(v.expiresAt) > new Date());
+        state.pendingVerifications.push({ phone, codeHash: hashSecret(code), expiresAt: new Date(Date.now() + 15 * 60000).toISOString() });
+        await saveState(state);
+        return ok({ code, note: 'ابعت الكود ده من واتسابك لنفس رقمك، وبعدين اكتبه هنا. ده تأكيد عملي مجاني، مش إثبات ملكية رسمي زي رسائل OTP المدفوعة.' });
+      }
+
       case 'createStore': {
         const handle = String(a.handle || '').toLowerCase().trim();
         if (!/^[a-z0-9-]{3,30}$/.test(handle)) return err('رابط المتجر لازم يكون حروف إنجليزي وأرقام من 3 لـ30 حرف');
@@ -30,6 +41,10 @@ export async function POST(req) {
         if (!a.name?.trim()) return err('اكتب اسم المتجر');
         if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب مش صحيح');
         if (cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
+        if (state.stores.some((x) => !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
+        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && new Date(v.expiresAt) > new Date());
+        if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('كود تأكيد الواتساب غلط أو انتهى. اطلب كود جديد وابعه لنفسك واتساب وبعدين اكتبه');
+        state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
         if (String(a.pin || '').length < 4) return err('الرقم السري لازم يكون 4 أرقام على الأقل');
         let inviter = null;
         if (a.referralCode) {
@@ -101,7 +116,7 @@ export async function POST(req) {
           customerName: a.customerName.trim(), customerPhone: cleanPhone(a.customerPhone), address: a.address.trim(),
           items, subtotal, discount, couponCode, deliveryFee, total: subtotal - discount + deliveryFee,
           paymentMethod: a.paymentMethod || 'cod', paid: false, status: 'new',
-          shipment: { status: 'received', carrier: '', trackingNumber: '', trackingUrl: '', expected: '', events: [{ status: 'received', at: now() }] },
+          shipment: { status: 'new', carrier: '', trackingNumber: '', trackingUrl: '', expected: '', events: [{ status: 'new', at: now() }] },
           createdAt: now(),
         };
         for (const i of items) { const p = state.products.find((x) => x.id === i.productId); if (p.stock != null) p.stock -= i.qty; }
@@ -114,7 +129,7 @@ export async function POST(req) {
         const order = state.orders.find((o) => o.number === parseInt(a.number) && o.customerPhone === cleanPhone(a.phone));
         if (!order) return err('مش لاقيين طلب بالبيانات دي، اتأكد من رقم الطلب والموبايل', 404);
         const store = state.stores.find((s) => s.id === order.storeId);
-        return ok({ order: { number: order.number, status: order.status, total: order.total, items: order.items, shipment: order.shipment, storeName: store?.name, storeWhatsapp: store?.whatsapp, createdAt: order.createdAt } });
+        return ok({ order: { number: order.number, status: unifiedStatus(order), total: order.total, items: order.items, shipment: { ...order.shipment, status: unifiedStatus(order) }, storeName: store?.name, storeWhatsapp: store?.whatsapp, createdAt: order.createdAt } });
       }
 
       case 'review': {
@@ -137,6 +152,7 @@ export async function POST(req) {
       case 'updateSettings': {
         const s = requireSeller();
         if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
+        if (a.whatsapp && state.stores.some((x) => x.id !== s.id && !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل');
         if (a.name) s.name = a.name.trim();
         if (a.whatsapp) s.whatsapp = cleanPhone(a.whatsapp);
         Object.assign(s.settings, {
@@ -182,18 +198,31 @@ export async function POST(req) {
         const s = requireSeller();
         const o = state.orders.find((x) => x.id === a.id && x.storeId === s.id);
         if (!o) return err('الطلب مش موجود', 404);
-        const wasCancelled = ['cancelled', 'returned'].includes(o.status);
-        if (a.status) o.status = a.status;
-        if (a.paid != null) o.paid = Boolean(a.paid);
-        if (a.shipment) {
-          const prev = o.shipment.status;
-          Object.assign(o.shipment, a.shipment);
-          if (a.shipment.status && a.shipment.status !== prev) o.shipment.events.push({ status: a.shipment.status, at: now() });
+        const wasCancelled = ['cancelled', 'returned'].includes(unifiedStatus(o));
+        const newStatus = a.status || a.shipment?.status;
+        if (newStatus) {
+          if (!ORDER_STATUSES.includes(newStatus)) return err('حالة الطلب مش صحيحة');
+          o.status = newStatus;
+          o.shipment = o.shipment || { carrier: '', trackingNumber: '', trackingUrl: '', expected: '', events: [] };
+          if (o.shipment.status !== newStatus) { o.shipment.status = newStatus; o.shipment.events = o.shipment.events || []; o.shipment.events.push({ status: newStatus, at: now() }); }
         }
+        if (a.paid != null) o.paid = Boolean(a.paid);
+        if (a.shipment) { const { status: _ignored, events: _ev, ...rest } = a.shipment; Object.assign(o.shipment, rest); }
         const nowCancelled = ['cancelled', 'returned'].includes(o.status);
         if (nowCancelled && !wasCancelled) for (const i of o.items) { const p = state.products.find((x) => x.id === i.productId); if (p && p.stock != null) p.stock += i.qty; }
         if (!nowCancelled && wasCancelled) for (const i of o.items) { const p = state.products.find((x) => x.id === i.productId); if (p && p.stock != null) p.stock -= i.qty; }
         await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
+      case 'deleteOrder': {
+        const s = requireSeller();
+        const o = state.orders.find((x) => x.id === a.id && x.storeId === s.id);
+        if (!o) return err('الطلب مش موجود', 404);
+        if (!['cancelled', 'returned'].includes(unifiedStatus(o))) {
+          for (const i of o.items) { const p = state.products.find((x) => x.id === i.productId); if (p && p.stock != null) p.stock += i.qty; }
+        }
+        state.orders = state.orders.filter((x) => x.id !== o.id);
+        await saveState(state); return ok({ state: publicState(state, auth), deletedOrder: o.number });
       }
 
       case 'saveCoupon': {
@@ -233,10 +262,15 @@ export async function POST(req) {
 
       case 'requestSubscription': {
         const s = requireSeller();
-        if (!a.transferRef?.trim()) return err('اكتب رقم أو مرجع التحويل');
         const amount = s.discountAvailable ? 75 : 149;
-        state.subscriptionRequests.unshift({ id: uid(), storeId: s.id, amount, transferRef: a.transferRef.trim(), status: 'pending', createdAt: now() });
-        await saveState(state); return ok({ state: publicState(state, auth) });
+        const accountsSet = Boolean(state.platform.vodafone || state.platform.instapay);
+        const transferRef = String(a.transferRef || '').trim();
+        const request = { id: uid(), storeId: s.id, amount, transferRef,
+          status: accountsSet && transferRef ? 'pending' : 'awaiting_payment',
+          note: accountsSet ? (transferRef ? 'مستني مراجعة صاحب المنصة' : 'اتسجل طلبك، ابعت مرجع التحويل بعد ما تحوّل') : 'اتسجل طلبك عند صاحب المنصة، وحسابات الاستلام لسه بتتظبط — هنفعّل برو أول ما التحويل يتأكد',
+          createdAt: now() };
+        state.subscriptionRequests.unshift(request);
+        await saveState(state); return ok({ state: publicState(state, auth), request });
       }
 
       // ---- Owner actions ----
