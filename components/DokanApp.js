@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 const money = (n) => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
 const ORDER_STATUS = { new: 'جديد', confirmed: 'اتأكد', preparing: 'جاري التجهيز', shipped: 'اتشحن', out: 'خرج للتوصيل', delivered: 'اتسلّم', cancelled: 'ملغي', returned: 'مرتجع' };
 const SHIP_STATUS = ORDER_STATUS;
+const PAYMENT_LABEL = { cod: 'عند الاستلام', vodafone: 'فودافون كاش', instapay: 'إنستاباي' };
 const SUB_STATUS = { pending: 'مستني مراجعة التحويل', awaiting_payment: 'اتسجل — مستني التحويل/حسابات الاستلام', approved: 'اتفعّل برو ✓', rejected: 'اترفض' };
 
 async function api(action, payload = {}, token) {
@@ -77,7 +78,8 @@ export default function DokanApp({ initialHandle = null, joinRef = null, affilia
   if (!state) return <main className="wrap"><div className="loading"><img src="/logo.webp" alt="دكان" /><p className="muted">بنحمّل دكان…</p>{error && <p className="alert">{error}</p>}</div></main>;
 
   const visibleStores = state.stores.filter((s) =>
-    state.products.some((p) => p.storeId === s.id) || s.handle === myHandle)
+    (s.demo || s.whatsappVerified !== false) &&
+    (state.products.some((p) => p.storeId === s.id) || s.handle === myHandle))
     .filter((s) => !search || s.name.includes(search) || s.handle.includes(search.toLowerCase()));
 
   return (
@@ -120,6 +122,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null, affilia
             })}
           </div>
           {visibleStores.length === 0 && <p className="muted">مفيش متاجر مطابقة. اعمل أول متجر مجانًا.</p>}
+          <p className="muted">المتاجر بتظهر في الدليل بعد تأكيد رقم الواتساب وإضافة أول منتج — المتجر الفاضي أو غير المؤكد مش بيظهر للعملاء.</p>
           <OwnerPanel state={state} act={act} isOwner={isOwner} onAuth={() => setAuthTick((t) => t + 1)} />
         </section>
       )}
@@ -256,7 +259,8 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
   );
 
   if (done) {
-    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\nالإجمالي عند الاستلام: ${money(done.total)}\nالاسم: ${checkout.customerName}\nالعنوان: ${checkout.address}\nالدفع: ${{ cod: 'عند الاستلام', vodafone: 'فودافون كاش', instapay: 'إنستاباي' }[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
+    const totalLabel = checkout.paymentMethod === 'cod' ? 'الإجمالي عند الاستلام' : `الإجمالي (${PAYMENT_LABEL[checkout.paymentMethod]})`;
+    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من متجر ${store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\n${totalLabel}: ${money(done.total)}\nالاسم: ${checkout.customerName}\nموبايل العميل: ${checkout.customerPhone}\nالعنوان: ${checkout.address}\nالدفع: ${PAYMENT_LABEL[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
     return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
       <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
       <p>الإجمالي: {money(done.total)}</p>
@@ -409,8 +413,9 @@ function Admin({ state, store, act, newOrders }) {
   const low = products.filter((p) => p.stock != null && p.stock <= (p.lowStockAt || 5));
   const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' });
   const [marketerForm, setMarketerForm] = useState({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' });
-  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '' });
+  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, whatsappCode: '', description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '' });
   const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
+  const [couponMsg, setCouponMsg] = useState('');
   const [period, setPeriod] = useState(30);
   const [postText, setPostText] = useState('');
   const [postWhen, setPostWhen] = useState('');
@@ -436,7 +441,7 @@ function Admin({ state, store, act, newOrders }) {
 
   const exportCsv = () => {
     const rows = [['رقم الطلب', 'العميل', 'الموبايل', 'العنوان', 'الإجمالي', 'الدفع', 'مدفوع', 'الحالة', 'التاريخ', 'المسوّق', 'العمولة', 'العمولة اتدفعت'],
-      ...orders.map((o) => [o.number, o.customerName, o.customerPhone, o.address, o.total, o.paymentMethod, o.paid ? 'نعم' : 'لا', ORDER_STATUS[o.status], o.createdAt, o.affiliate?.name || '', o.affiliate?.commission || 0, o.affiliate ? (o.affiliate.paid ? 'نعم' : 'لا') : ''])];
+      ...orders.map((o) => [o.number, o.customerName, o.customerPhone, o.address, o.total, PAYMENT_LABEL[o.paymentMethod] || o.paymentMethod, o.paid ? 'نعم' : 'لا', ORDER_STATUS[o.status], o.createdAt, o.affiliate?.name || '', o.affiliate?.commission || 0, o.affiliate ? (o.affiliate.paid ? 'نعم' : 'لا') : ''])];
     const csv = '\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'orders.csv'; a.click();
@@ -458,6 +463,8 @@ function Admin({ state, store, act, newOrders }) {
     <p>رابط متجرك الكامل: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ</button>
       {' '}· الخطة: {store.pro ? 'برو' : 'مجاني'} ({products.length} منتج)</p>
     {newOrders > 0 && <p className="notice">🔔 عندك {newOrders} طلب جديد مستني تأكيدك</p>}
+    {products.length === 0 && <p className="warn">متجرك لسه مش ظاهر في دليل المتاجر عشان ما فيهوش منتجات. ضيف أول منتج وهيظهر للعملاء.</p>}
+    {store.whatsappVerified === false && <VerifyWhatsapp store={store} act={act} />}
     <p><button onClick={async () => { if ('Notification' in window) { const p = await Notification.requestPermission(); alert(p === 'granted' ? 'تنبيهات الطلبات الجديدة اتفعّلت ✓ (طالما صفحة الإدارة مفتوحة)' : 'المتصفح رفض التنبيهات، فعّلها من إعدادات الموقع'); } }}>فعّل تنبيهات الطلبات الجديدة</button>
     <small className="muted"> تنبيه + صوت + عدّاد أحمر طول ما صفحة الإدارة مفتوحة، وبتتحدث كل 15 ثانية.</small></p>
     {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
@@ -500,6 +507,13 @@ function Admin({ state, store, act, newOrders }) {
         <label>اسم المتجر<input value={settings.name} onChange={(e) => setSettings({ ...settings, name: e.target.value })} /></label>
         <label>واتساب المتجر<input value={settings.whatsapp} onChange={(e) => setSettings({ ...settings, whatsapp: e.target.value })} /></label>
         <label>تأكيد الواتساب<input value={settings.whatsappConfirm} onChange={(e) => setSettings({ ...settings, whatsappConfirm: e.target.value })} /></label>
+        {settings.whatsapp.replace(/\D/g,'') !== String(store.whatsapp).replace(/\D/g,'') && settings.whatsapp.replace(/\D/g,'').replace(/^0/,'20') !== String(store.whatsapp) && <>
+          <div className="card"><strong>تغيير رقم الواتساب محتاج كود تأكيد للرقم الجديد</strong>
+          <p className="muted">اطلب كود وابعه لنفسك واتساب على الرقم الجديد واكتبه هنا قبل الحفظ. ده تأكيد عملي مجاني ضد الغلطات والتكرار، مش إثبات ملكية رسمي زي OTP المدفوعة — اللي يشوف الكود يقدر يكتبه.</p>
+          <button type="button" onClick={async () => { const d = await act('requestWhatsappCode', { whatsapp: settings.whatsapp }).catch(() => null); if (d) setSettings((x) => ({ ...x, _codeHint: d.code })); }}>اطلب كود للرقم الجديد</button>
+          {settings._codeHint && <p>كودك: <strong dir="ltr">{settings._codeHint}</strong> · <a target="_blank" rel="noreferrer" href={`https://wa.me/${settings.whatsapp.replace(/\D/g, '').replace(/^0/, '20')}?text=${encodeURIComponent(`كود تأكيد رقم متجري على دكان: ${settings._codeHint}`)}`}>ابعت الكود لنفسي واتساب</a></p>}
+          <label>اكتب كود الرقم الجديد<input required inputMode="numeric" dir="ltr" value={settings.whatsappCode} onChange={(e) => setSettings({ ...settings, whatsappCode: e.target.value })} /></label></div>
+        </>}
         <label>رسوم التوصيل<input type="number" value={settings.deliveryFee} onChange={(e) => setSettings({ ...settings, deliveryFee: e.target.value })} /></label>
         <label>رقم فودافون كاش<input value={settings.vodafone} onChange={(e) => setSettings({ ...settings, vodafone: e.target.value })} /></label>
         <label>حساب إنستاباي<input value={settings.instapay} onChange={(e) => setSettings({ ...settings, instapay: e.target.value })} /></label>
@@ -557,8 +571,10 @@ function Admin({ state, store, act, newOrders }) {
       </> : <p className="muted">اشترك في برو عشان تشوف صافي الربح والمبيعات والتكلفة.</p>}
     </div>
 
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveCoupon', coupon).catch(() => {}); }}>
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); setCouponMsg(''); if (!store.pro) { setCouponMsg('الكوبونات ضمن خطة برو (149 ج.م/شهر). اشترك في برو من صفحة الأسعار عشان تضيف كوبونات.'); return; } const d = await act('saveCoupon', coupon).catch((err) => { setCouponMsg(err.message); return null; }); if (d) setCouponMsg('اتضاف الكوبون ✓'); }}>
       <h2>كوبونات خصم {store.pro ? '' : '(برو)'}</h2>
+      {!store.pro && <p className="warn">انت على الخطة المجانية — الكوبونات ميزة برو. دوس «إضافة كوبون» وهيظهر لك الشرح، أو اشترك من صفحة الأسعار.</p>}
+      {couponMsg && <p className={couponMsg.includes('✓') ? 'notice' : 'alert'}>{couponMsg}</p>}
       {coupons.map((c) => <p key={c.id}>{c.code}: {c.type === 'percent' ? `${c.value}%` : money(c.value)} · اتستخدم {c.used || 0} <button type="button" onClick={() => act('deleteCoupon', { id: c.id })}>حذف</button></p>)}
       <div className="grid form-grid">
         <label>الكود<input dir="ltr" value={coupon.code} onChange={(e) => setCoupon({ ...coupon, code: e.target.value })} /></label>
@@ -603,9 +619,11 @@ function Admin({ state, store, act, newOrders }) {
 
 function OrderRow({ o, act }) {
   const [ship, setShip] = useState(o.shipment);
+  const [msg, setMsg] = useState('');
+  const [deleting, setDeleting] = useState(false);
   return <article className="order">
     <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
-    <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
+    <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {PAYMENT_LABEL[o.paymentMethod] || o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
     {o.affiliate && <p>🤝 عن طريق المسوّق <strong>{o.affiliate.name}</strong> ({o.affiliate.code}) · عمولته: <strong>{money(o.affiliate.commission)}</strong> {o.affiliate.paid ? '· اتدفعت ✓' : o.status === 'delivered' ? '· مستحقة دلوقتي' : '· تستحق بعد التسليم'}
       {!o.affiliate.paid && <button onClick={async () => { if (confirm(`تعليم عمولة طلب ${o.number} (${money(o.affiliate.commission)}) كمدفوعة لـ${o.affiliate.name}؟`)) await act('markCommissionPaid', { orderId: o.id }).catch(()=>{}); }}>علّم العمولة مدفوعة</button>}</p>}
     <div className="row">
@@ -614,8 +632,14 @@ function OrderRow({ o, act }) {
       </select></label>
       <button onClick={() => act('updateOrder', { id: o.id, paid: !o.paid })}>{o.paid ? 'إلغاء مدفوع' : 'علّم مدفوع'}</button>
       <a target="_blank" rel="noreferrer" href={`https://wa.me/${o.customerPhone}?text=${encodeURIComponent(`طلبك رقم ${o.number} حالته: ${ORDER_STATUS[o.status]}`)}`}>كلّم العميل واتساب</a>
-      <button onClick={async () => { if (confirm(`حذف الطلب ${o.number} نهائيًا؟ المخزون هيرجع لو الطلب مش ملغي/مرتجع.`)) await act('deleteOrder', { id: o.id }).catch(() => {}); }}>حذف الطلب</button>
+      <button type="button" disabled={deleting} onClick={async () => {
+        if (!confirm(`حذف الطلب ${o.number} نهائيًا؟ المخزون هيرجع لو الطلب مش ملغي/مرتجع.`)) return;
+        setDeleting(true); setMsg('');
+        try { await act('deleteOrder', { id: o.id }); }
+        catch (e) { setMsg(`ما اتحذفش: ${e.message}`); setDeleting(false); }
+      }}>{deleting ? 'بيتحذف…' : 'حذف الطلب'}</button>
     </div>
+    {msg && <p className="alert">{msg}</p>}
     <div className="row">
       <input placeholder="شركة الشحن" value={ship.carrier} onChange={(e) => setShip({ ...ship, carrier: e.target.value })} />
       <input placeholder="رقم التتبع" value={ship.trackingNumber} onChange={(e) => setShip({ ...ship, trackingNumber: e.target.value })} />
@@ -624,6 +648,18 @@ function OrderRow({ o, act }) {
       <button onClick={() => act('updateOrder', { id: o.id, shipment: ship })}>حفظ الشحنة</button>
     </div>
   </article>;
+}
+
+function VerifyWhatsapp({ store, act }) {
+  const [code, setCode] = useState('');
+  const [hint, setHint] = useState('');
+  return <div className="card"><h2>أكّد رقم واتساب متجرك</h2>
+    <p className="warn">متجرك مش ظاهر في الدليل لحد ما تأكد رقم الواتساب وتضيف منتج. اطلب كود وابعه لنفسك واتساب واكتبه هنا. ده تأكيد عملي مجاني، مش إثبات ملكية رسمي.</p>
+    <button type="button" onClick={async () => { const d = await act('requestWhatsappCode', { whatsapp: store.whatsapp }).catch(() => null); if (d) setHint(d.code); }}>اطلب كود التأكيد</button>
+    {hint && <p>كودك: <strong dir="ltr">{hint}</strong> · <a target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${encodeURIComponent(`كود تأكيد متجري على دكان: ${hint}`)}`}>ابعت الكود لنفسي واتساب</a></p>}
+    <div className="row"><input inputMode="numeric" dir="ltr" placeholder="اكتب الكود" value={code} onChange={(e) => setCode(e.target.value)} />
+    <button type="button" className="primary" onClick={() => act('verifyWhatsapp', { whatsappCode: code }).catch(() => {})}>تأكيد الرقم</button></div>
+  </div>;
 }
 
 function OwnerPanel({ state, act, isOwner, onAuth }) {
@@ -636,7 +672,7 @@ function OwnerPanel({ state, act, isOwner, onAuth }) {
       e.preventDefault();
       const d = await act('ownerLogin', { pin }).catch(() => null);
       if (d) { localStorage.setItem('dokan-token', d.token); localStorage.setItem('dokan-role', 'owner'); localStorage.removeItem('dokan-my-handle'); onAuth(); }
-    }}><label>رقم صاحب المنصة<input type="password" value={pin} onChange={(e) => setPin(e.target.value)} /></label>
+    }}><label>كلمة سر صاحب المنصة (مش رقم الموبايل)<input type="password" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} /></label><p className="muted">دي كلمة سر سرية مضبوطة في إعدادات الاستضافة، ومش رقم فودافون كاش ولا واتساب الدعم المنشورين.</p>
       <button className="primary">دخول</button></form>}
   </section>;
   return <section className="card">
