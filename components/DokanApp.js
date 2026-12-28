@@ -433,7 +433,7 @@ function Admin({ state, store, act, newOrders }) {
   const low = products.filter((p) => p.stock != null && p.stock <= (p.lowStockAt || 5));
   const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' });
   const [marketerForm, setMarketerForm] = useState({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' });
-  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, whatsappCode: '', description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '' });
+  const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, whatsappCode: '', description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '', currentPin: '' });
   const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
   const [couponMsg, setCouponMsg] = useState('');
   const [period, setPeriod] = useState(30);
@@ -478,6 +478,11 @@ function Admin({ state, store, act, newOrders }) {
     setPostText(texts[type] || '');
   };
   const due = posts.filter((m) => m.status === 'scheduled' && m.scheduledAt && new Date(m.scheduledAt) <= new Date());
+  const normPhone = (v) => { const d = String(v || '').replace(/\D/g, ''); return d.startsWith('0') ? '20' + d.slice(1) : d; };
+  const whatsappChangedUi = normPhone(settings.whatsapp) !== normPhone(store.whatsapp);
+  const paymentChangedUi = String(settings.vodafone || '').replace(/\D/g, '') !== String(store.settings.vodafone || '').replace(/\D/g, '')
+    || String(settings.instapay || '').trim() !== String(store.settings.instapay || '').trim();
+  const sensitiveChangedUi = whatsappChangedUi || paymentChangedUi;
 
   return <section><h1>إدارة {store.name}</h1>
     <p>رابط متجرك الكامل: <a href={storeUrl}>{storeUrl}</a> <button onClick={() => navigator.clipboard.writeText(storeUrl)}>نسخ</button>
@@ -485,8 +490,7 @@ function Admin({ state, store, act, newOrders }) {
     {newOrders > 0 && <p className="notice">🔔 عندك {newOrders} طلب جديد مستني تأكيدك</p>}
     {products.length === 0 && <p className="warn">متجرك لسه مش ظاهر في دليل المتاجر عشان ما فيهوش منتجات. ضيف أول منتج وهيظهر للعملاء.</p>}
     {store.whatsappVerified === false && <VerifyWhatsapp store={store} act={act} />}
-    <p><button onClick={async () => { if ('Notification' in window) { const p = await Notification.requestPermission(); alert(p === 'granted' ? 'تنبيهات الطلبات الجديدة اتفعّلت ✓ (طالما صفحة الإدارة مفتوحة)' : 'المتصفح رفض التنبيهات، فعّلها من إعدادات الموقع'); } }}>فعّل تنبيهات الطلبات الجديدة</button>
-    <small className="muted"> تنبيه + صوت + عدّاد أحمر طول ما صفحة الإدارة مفتوحة، وبتتحدث كل 15 ثانية.</small></p>
+    <PushButton state={state} act={act} />
     {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
     {low.length > 0 && <div className="card"><h2>تنبيه مخزون</h2>{low.map((p) => <p key={p.id}>{p.name}: فاضل {p.stock} <button onClick={() => act('restock', { id: p.id, qty: 10 })}>+10</button></p>)}</div>}
 
@@ -521,7 +525,7 @@ function Admin({ state, store, act, newOrders }) {
         {' '}<button onClick={() => act('deleteProduct', { id: p.id })}>حذف</button></p>)}
     </div>
 
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('updateSettings', settings).catch(() => {}); }}>
+    <form className="card" onSubmit={async (e) => { e.preventDefault(); const d = await act('updateSettings', settings).catch(() => null); if (d) setSettings((x) => ({ ...x, currentPin: '', whatsappCode: '', _codeHint: '' })); }}>
       <h2>بيانات المتجر والدفع</h2>
       <div className="grid form-grid">
         <label>اسم المتجر<input value={settings.name} onChange={(e) => setSettings({ ...settings, name: e.target.value })} /></label>
@@ -534,6 +538,9 @@ function Admin({ state, store, act, newOrders }) {
           {settings._codeHint && <p>كودك: <strong dir="ltr">{settings._codeHint}</strong> · <a target="_blank" rel="noreferrer" href={`https://wa.me/${settings.whatsapp.replace(/\D/g, '').replace(/^0/, '20')}?text=${encodeURIComponent(`كود تأكيد رقم متجري على دكان: ${settings._codeHint}`)}`}>ابعت الكود لنفسي واتساب</a></p>}
           <label>اكتب كود الرقم الجديد<input required inputMode="numeric" dir="ltr" value={settings.whatsappCode} onChange={(e) => setSettings({ ...settings, whatsappCode: e.target.value })} /></label></div>
         </>}
+        {sensitiveChangedUi && <div className="card"><strong>تأكيد بالرقم السري</strong>
+          <p className="muted">غيّرت رقم الواتساب أو أرقام الدفع — دي أرقام الطلبات والفلوس، فالحفظ محتاج رقمك السري الحالي{whatsappChangedUi ? ' + كود الرقم الجديد اللي فوق' : ''}.</p>
+          <label>الرقم السري الحالي للمتجر<input required type="password" autoComplete="current-password" value={settings.currentPin} onChange={(e) => setSettings({ ...settings, currentPin: e.target.value })} /></label></div>}
         <label>رسوم التوصيل<input type="number" value={settings.deliveryFee} onChange={(e) => setSettings({ ...settings, deliveryFee: e.target.value })} /></label>
         <label>رقم فودافون كاش<input value={settings.vodafone} onChange={(e) => setSettings({ ...settings, vodafone: e.target.value })} /></label>
         <label>حساب إنستاباي<input value={settings.instapay} onChange={(e) => setSettings({ ...settings, instapay: e.target.value })} /></label>
@@ -663,6 +670,43 @@ function OrderRow({ o, act }) {
       <button onClick={() => act('updateOrder', { id: o.id, shipment: ship })}>حفظ الشحنة</button>
     </div>
   </article>;
+}
+
+function PushButton({ state, act }) {
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const enable = async () => {
+    setBusy(true); setMsg('');
+    try {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        setMsg('المتصفح ده مش بيدعم إشعارات Push. على آيفون: ثبّت التطبيق على الشاشة الرئيسية الأول (زر «حمّل التطبيق») وافتحه منها، وعلى أندرويد استخدم كروم. لحد ما تفعّلها، التنبيه شغال طول ما صفحة الإدارة مفتوحة (عدّاد + صوت).');
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { setMsg('المتصفح رفض الإشعارات — فعّلها من إعدادات الموقع في المتصفح وبعدين دوس تاني.'); return; }
+      const reg = await navigator.serviceWorker.ready;
+      const key = state.pushPublicKey;
+      if (!key) { setMsg('مفتاح الإشعارات مش جاهز من السيرفر لسه.'); return; }
+      const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4));
+      const appKey = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+      let sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const existingKey = sub.options?.applicationServerKey;
+        const same = existingKey && btoa(String.fromCharCode(...new Uint8Array(existingKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === key;
+        if (!same) { await sub.unsubscribe(); sub = null; }
+      }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+      await act('subscribePush', { subscription: sub.toJSON() });
+      setMsg('إشعارات الطلبات الجديدة اتفعّلت على الجهاز ده ✓ هتوصلك حتى لو قفلت التاب. (كل جهاز عايز تنبيه يفعّلها مرة من إدارته.)');
+    } catch (e) {
+      setMsg(`ما اتفعّلتش: ${e.message}. التنبيه لسه شغال طول ما صفحة الإدارة مفتوحة.`);
+    } finally { setBusy(false); }
+  };
+  return <div>
+    <p><button type="button" onClick={enable} disabled={busy}>{busy ? 'بيفعّل…' : '🔔 فعّل إشعارات الطلبات على الجهاز ده'}</button>
+    <small className="muted"> إشعار فوري عند كل طلب جديد حتى لو التاب مقفول، وبالإضافة للعدّاد والصوت طول ما الإدارة مفتوحة.</small></p>
+    {msg && <p className={msg.includes('✓') ? 'notice' : 'warn'}>{msg}</p>}
+  </div>;
 }
 
 function VerifyWhatsapp({ store, act }) {
