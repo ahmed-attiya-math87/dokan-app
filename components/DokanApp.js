@@ -74,7 +74,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
     } catch (e) { setError(e.message); throw e; }
   };
 
-  if (!state) return <main className="wrap"><p className="muted">بنحمّل دكان…</p>{error && <p className="alert">{error}</p>}</main>;
+  if (!state) return <main className="wrap"><div className="loading"><img src="/logo.webp" alt="دكان" /><p className="muted">بنحمّل دكان…</p>{error && <p className="alert">{error}</p>}</div></main>;
 
   const visibleStores = state.stores.filter((s) =>
     state.products.some((p) => p.storeId === s.id) || s.handle === myHandle)
@@ -83,13 +83,13 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
   return (
     <main className="wrap">
       <header className="hero">
-        <a href="/" className="brand"><span className="logo">د</span><span><strong>دكان</strong><small>متجرك على واتساب</small></span></a>
+        <a href="/" className="brand"><img className="logo" src="/logo.webp" alt="شعار دكان" /><span><strong>دكان</strong><small>متجرك على واتساب</small></span></a>
         <nav>
           <button onClick={() => { setTab('directory'); setHandle(null); history.pushState(null, '', '/'); }}>المتاجر</button>
           <button onClick={() => setTab('pricing')}>الأسعار</button>
           <button onClick={() => setTab('track')}>تتبع الشحنة</button>
           {myStore && <button onClick={() => { setHandle(myStore.handle); setTab('admin'); }}>إدارة متجري{newOrders > 0 && <span className="badge">{newOrders}</span>}</button>}
-          {!myStore && <button className="primary" onClick={() => setTab('create')}>اعمل متجرك مجانًا</button>}
+          {!myStore && <button className="primary gold" onClick={() => setTab('create')}>اعمل متجرك مجانًا</button>}
         </nav>
       </header>
 
@@ -99,15 +99,18 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
 
       {tab === 'directory' && (
         <section>
-          <h1>بيع على واتساب من غير ما تبعت صور وأسعار كل مرة</h1>
-          <p className="muted">رابط متجر خاص بيك، طلبات واتساب جاهزة، دفع وتتبع شحنة ومخزون وتقارير أرباح. مجاني لحد 10 منتجات.</p>
+          <div className="intro">
+            <h1>بيع على واتساب من غير ما تبعت صور وأسعار كل مرة</h1>
+            <p>رابط متجر خاص بيك، طلبات واتساب جاهزة، دفع وتتبع شحنة ومخزون وتقارير أرباح. مجاني لحد 10 منتجات.</p>
+            <p className="chips"><span>✓ دفع عند الاستلام</span><span>✓ توصيل</span><span>✓ طلب واتساب جاهز</span><span>✓ رابط خاص لكل بائع</span></p>
+          </div>
           <input className="search" placeholder="دوّر على متجر بالاسم أو الرابط…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <div className="grid">
-            {visibleStores.map((s) => {
+            {visibleStores.map((s, i) => {
               const reviews = state.reviews.filter((r) => r.storeId === s.id);
               const avg = reviews.length ? (reviews.reduce((a, r) => a + r.rating, 0) / reviews.length).toFixed(1) : null;
               return (
-                <a key={s.id} className="card store-card" href={`/s/${s.handle}`}>
+                <a key={s.id} className={`card store-card sc${[...s.handle].reduce((a,c)=>a+c.charCodeAt(0),0)%6}`} href={`/s/${s.handle}`}>
                   <span className="avatar">{s.name.slice(0, 1)}</span>
                   <strong>{s.name}</strong>
                   <small>/{s.handle}{avg ? ` · ★ ${avg} (${reviews.length})` : ''}</small>
@@ -135,7 +138,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null }) {
       {tab !== 'admin' && !myStore && tab !== 'create' && (
         <p className="muted center"><button className="link" onClick={() => setTab('admin')}>عندك متجر؟ سجل دخول كبائع</button></p>
       )}
-      <footer className="muted center">دكان — متجرك على واتساب · مجاني لحد 10 منتجات · برو 149 ج.م/شهر</footer>
+      <footer className="muted center"><img src="/logo.webp" alt="دكان" /><span>دكان — متجرك على واتساب · مجاني لحد 10 منتجات · برو 149 ج.م/شهر</span></footer>
     </main>
   );
 }
@@ -228,16 +231,19 @@ function StoreView({ state, store, cart, setCart, act }) {
 
   const productCard = (p) => (
     <article key={p.id} className="card product">
-      {p.image ? <img src={p.image} alt={p.name} /> : <div className="img-placeholder">{p.name.slice(0, 1)}</div>}
-      <strong>{p.name}</strong>
-      <p className="muted">{p.description}</p>
-      <p><b>{money(p.price)}</b>{p.comparePrice > p.price && <> <s>{money(p.comparePrice)}</s> <span className="save">وفّر {money(p.comparePrice - p.price)}</span></>}</p>
-      {p.stock != null && p.stock <= (p.lowStockAt || 5) && p.stock > 0 && <p className="warn-inline">فاضل {p.stock} بس</p>}
+      <div className="pimg">
+        {p.image ? <img src={p.image} alt={p.name} /> : <div className="img-placeholder">{p.name.slice(0, 1)}</div>}
+        {p.comparePrice > p.price && <span className="off-badge">خصم {Math.round((1 - p.price / p.comparePrice) * 100)}٪</span>}
+        {p.stock != null && p.stock <= (p.lowStockAt || 5) && p.stock > 0 && <span className="low-badge">فاضل {p.stock} بس</span>}
+      </div>
+      <strong className="pname">{p.name}</strong>
+      {p.description && <p className="muted pdesc">{p.description}</p>}
+      <p className="prow"><span className="pprice">{money(p.price)}</span>{p.comparePrice > p.price && <> <s>{money(p.comparePrice)}</s> <span className="save">وفّر {money(p.comparePrice - p.price)}</span></>}</p>
       {p.stock === 0 ? <p className="alert-inline">خلصان</p> : (
         <div className="qty">
           <button aria-label={`قلل ${p.name}`} onClick={() => add(p.id, -1)}>−</button>
           <span>{cart[p.id] || 0}</span>
-          <button aria-label={`زوّد ${p.name}`} onClick={() => add(p.id, 1)}>+</button>
+          <button className="plus" aria-label={`زوّد ${p.name}`} onClick={() => add(p.id, 1)}>+</button>
         </div>)}
     </article>
   );
@@ -247,7 +253,7 @@ function StoreView({ state, store, cart, setCart, act }) {
     return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
       <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
       <p>الإجمالي: {money(done.total)}</p>
-      <a className="primary big btn" target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${msg}`}>ابعت الطلب واتساب للبائع</a>
+      <a className="wa big btn" target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${msg}`}>ابعت الطلب واتساب للبائع</a>
       <ReviewForm act={act} /></section>;
   }
 
@@ -257,19 +263,19 @@ function StoreView({ state, store, cart, setCart, act }) {
         <span className="avatar big-avatar">{store.name.slice(0, 1)}</span>
         <div><h1>{store.name}</h1>
           <p>{store.settings.description}</p>
-          <p className="chips"><span>دفع عند الاستلام</span><span>توصيل {money(store.settings.deliveryFee)}</span><span>طلب واتساب</span>{avg && <span>★ {avg} ({reviews.length} تقييم)</span>}</p>
+          <p className="chips"><span>✓ دفع عند الاستلام</span><span>✓ توصيل {money(store.settings.deliveryFee)}</span><span>✓ طلب واتساب</span>{avg && <span>★ {avg} ({reviews.length} تقييم)</span>}</p>
         </div>
       </div>
       <input className="search" placeholder="دوّر على منتج…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="chips">{cats.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{c}</button>)}</div>
-      {offers.length > 0 && <><h2>عروض المتجر</h2><div className="grid">{offers.map(productCard)}</div></>}
-      {popular.length > 0 && <><h2>الأكثر طلبًا عندنا</h2><div className="grid">{popular.map(productCard)}</div></>}
-      <h2>كل المنتجات</h2>
+      {offers.length > 0 && <><div className="section-head"><h2>عروض المتجر</h2><span className="tag">خصومات</span></div><div className="offers-strip">{offers.map(productCard)}</div></>}
+      {popular.length > 0 && <><div className="section-head"><h2>الأكثر طلبًا عندنا</h2><span className="tag gold">الأكثر مبيعًا</span></div><div className="grid">{popular.map(productCard)}</div></>}
+      <div className="section-head"><h2>كل المنتجات</h2></div>
       <div className="grid">{shown.map(productCard)}</div>
       {shown.length === 0 && <p className="muted">مفيش منتجات مطابقة.</p>}
 
       {cartItems.length > 0 && (
-        <form className="card" onSubmit={async (e) => {
+        <form className="card" id="checkout" onSubmit={async (e) => {
           e.preventDefault();
           const d = await act('placeOrder', { handle: store.handle, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => null);
           if (d) setDone(d.order);
@@ -297,6 +303,7 @@ function StoreView({ state, store, cart, setCart, act }) {
         </form>
       )}
 
+      {cartItems.length > 0 && <a className="cart-bar" href="#checkout"><span>السلة: {cartItems.reduce((s,x)=>s+x.qty,0)} منتج<small>الإجمالي {money(total)} شامل التوصيل</small></span><span className="gold">إتمام الطلب ←</span></a>}
       {reviews.length > 0 && <section><h2>تقييمات العملاء</h2>
         {reviews.map((r) => <p key={r.id} className="card">{'★'.repeat(r.rating)} {r.comment} <small className="muted">— {r.customerName}</small></p>)}
       </section>}
