@@ -26,7 +26,8 @@ export async function POST(req) {
       case 'requestWhatsappCode': {
         if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب مش صحيح');
         const phone = cleanPhone(a.whatsapp);
-        if (state.stores.some((x) => !x.demo && cleanPhone(x.whatsapp) === phone)) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
+        const me = myStore();
+        if (state.stores.some((x) => !x.demo && x.id !== me?.id && cleanPhone(x.whatsapp) === phone)) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل. لو ده رقمك ومتجرك، سجل دخول أو كلّم الدعم');
         const code = String(Math.floor(100000 + Math.random() * 900000));
         state.pendingVerifications = state.pendingVerifications.filter((v) => v.phone !== phone && new Date(v.expiresAt) > new Date());
         state.pendingVerifications.push({ phone, codeHash: hashSecret(code), expiresAt: new Date(Date.now() + 15 * 60000).toISOString() });
@@ -56,7 +57,7 @@ export async function POST(req) {
           id: uid(), handle, name: a.name.trim(), whatsapp: cleanPhone(a.whatsapp),
           pinHash: hashSecret(a.pin), recoveryHash: hashSecret(recoveryCode),
           plan: 'free', planExpires: null, referredBy: inviter?.id || null,
-          discountAvailable: Boolean(inviter),
+          discountAvailable: Boolean(inviter), whatsappVerified: true,
           settings: { description: '', deliveryFee: 50, vodafone: '', instapay: '', affiliateCommissionType: 'percent', affiliateCommissionValue: 0 },
           createdAt: now(),
         };
@@ -84,8 +85,31 @@ export async function POST(req) {
       }
 
       case 'ownerLogin': {
-        if (!process.env.OWNER_PIN) return err('رقم صاحب المنصة مش مضبوط في إعدادات الاستضافة');
-        if (String(a.pin) !== process.env.OWNER_PIN) return err('الرقم غلط', 401);
+        const ownerPin = process.env.OWNER_PIN || '';
+        if (!ownerPin) return err('كلمة سر صاحب المنصة مش مضبوطة في إعدادات الاستضافة (OWNER_PIN)');
+        // Never accept a phone number as the owner password: not the published
+        // Vodafone/support numbers, not any store WhatsApp, not phone-shaped.
+        const published = [state.platform.vodafone, state.platform.supportWhatsapp, ...state.stores.map((x) => x.whatsapp)]
+          .filter(Boolean).map(cleanPhone);
+        const looksLikePhone = (v) => /^20(10|11|12|15)\d{8}$/.test(cleanPhone(v)) || /^01\d{9}$/.test(String(v).replace(/\D/g, ''));
+        if (looksLikePhone(ownerPin) || published.includes(cleanPhone(ownerPin))) {
+          return err('كلمة سر صاحب المنصة مضبوطة برقم موبايل منشور — ده خطر. غيّر OWNER_PIN في إعدادات الاستضافة لكلمة سر سرية مش رقم موبايل، وبعدين حاول تاني', 500);
+        }
+        const submitted = String(a.pin || '');
+        if (looksLikePhone(submitted) || published.includes(cleanPhone(submitted))) return err('دي مش كلمة سر صاحب المنصة — رقم الموبايل المنشور مش بيفتح لوحة المالك', 401);
+        // Rate limit: 5 failures -> 15 min lockout (stored in state)
+        state.ownerLoginGuard = state.ownerLoginGuard || { fails: 0, lockedUntil: null };
+        const guard = state.ownerLoginGuard;
+        if (guard.lockedUntil && new Date(guard.lockedUntil) > new Date()) return err('محاولات دخول صاحب المنصة اتقفلت مؤقتًا بعد محاولات غلط كتير. حاول بعد 15 دقيقة', 429);
+        const crypto = await import('crypto');
+        const eq = submitted.length === ownerPin.length && crypto.timingSafeEqual(Buffer.from(submitted), Buffer.from(ownerPin));
+        if (!eq) {
+          guard.fails = (guard.fails || 0) + 1;
+          if (guard.fails >= 5) { guard.lockedUntil = new Date(Date.now() + 15 * 60000).toISOString(); guard.fails = 0; }
+          await saveState(state);
+          return err('كلمة سر صاحب المنصة غلط', 401);
+        }
+        guard.fails = 0; guard.lockedUntil = null; await saveState(state);
         return ok({ token: signToken({ role: 'owner' }) });
       }
 
@@ -174,10 +198,26 @@ export async function POST(req) {
       }
 
       // ---- Seller actions ----
+      case 'verifyWhatsapp': {
+        const s = requireSeller();
+        const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(s.whatsapp) && new Date(v.expiresAt) > new Date());
+        if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('كود تأكيد الواتساب غلط أو انتهى. اطلب كود جديد');
+        state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
+        s.whatsappVerified = true;
+        await saveState(state); return ok({ state: publicState(state, auth) });
+      }
+
       case 'updateSettings': {
         const s = requireSeller();
         if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(a.whatsappConfirm)) return err('رقم الواتساب وتأكيده مش متطابقين');
         if (a.whatsapp && state.stores.some((x) => x.id !== s.id && !x.demo && cleanPhone(x.whatsapp) === cleanPhone(a.whatsapp))) return err('رقم الواتساب ده مسجل لمتجر تاني بالفعل');
+        if (a.whatsapp && cleanPhone(a.whatsapp) !== cleanPhone(s.whatsapp)) {
+          if (!validEgyptPhone(a.whatsapp)) return err('رقم الواتساب الجديد مش صحيح');
+          const ver = state.pendingVerifications.find((v) => v.phone === cleanPhone(a.whatsapp) && new Date(v.expiresAt) > new Date());
+          if (!ver || !verifySecret(String(a.whatsappCode || ''), ver.codeHash)) return err('تغيير رقم الواتساب محتاج كود تأكيد للرقم الجديد: اطلب كود وابعه لنفسك واتساب على الرقم الجديد واكتبه قبل الحفظ');
+          state.pendingVerifications = state.pendingVerifications.filter((v) => v !== ver);
+          s.whatsappVerified = true;
+        }
         if (a.name) s.name = a.name.trim();
         if (a.whatsapp) s.whatsapp = cleanPhone(a.whatsapp);
         Object.assign(s.settings, {
@@ -256,7 +296,7 @@ export async function POST(req) {
 
       case 'saveCoupon': {
         const s = requireSeller();
-        if (!isPro(s)) return err('الكوبونات ضمن خطة برو');
+        if (!isPro(s)) return err('الكوبونات ضمن خطة برو (149 ج.م/شهر) — انت على الخطة المجانية. اشترك في برو من صفحة الأسعار عشان تضيف كوبونات');
         const code = String(a.code || '').toUpperCase().trim();
         if (!code) return err('اكتب كود الكوبون');
         state.coupons.unshift({ id: uid(), storeId: s.id, code, type: a.type === 'percent' ? 'percent' : 'amount', value: Number(a.value) || 0, minSubtotal: Number(a.minSubtotal) || 0, maxUses: a.maxUses ? Number(a.maxUses) : null, used: 0, expiresAt: a.expiresAt || null, active: true, createdAt: now() });
