@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import InstallApp from './InstallApp';
 
 const money = (n) => `${Number(n || 0).toLocaleString('ar-EG')} ج.م`;
 const ORDER_STATUS = { new: 'جديد', confirmed: 'اتأكد', preparing: 'جاري التجهيز', shipped: 'اتشحن', out: 'خرج للتوصيل', delivered: 'اتسلّم', cancelled: 'ملغي', returned: 'مرتجع' };
@@ -110,6 +111,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null, affilia
           <button onClick={() => setTab('track')}>تتبع الشحنة</button>
           {myStore && <button onClick={() => { setHandle(myStore.handle); setTab('admin'); }}>إدارة متجري{newOrders > 0 && <span className="badge">{newOrders}</span>}</button>}
           {!myStore && <button className="primary gold" onClick={() => setTab('create')}>اعمل متجرك مجانًا</button>}
+          <InstallApp appName="دكان" />
         </nav>
       </header>
 
