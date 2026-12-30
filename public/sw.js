@@ -1,5 +1,5 @@
 /* Service worker — تثبيت التطبيق (PWA) + عمل أساسي دون اتصال */
-const CACHE = 'dokan-v2';
+const CACHE = 'dokan-v3';
 const CORE = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/logo.webp'];
 
 self.addEventListener('install', (e) => {

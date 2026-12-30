@@ -715,22 +715,48 @@ function PushButton({ state, act }) {
       }
       const perm = await Notification.requestPermission();
       if (perm !== 'granted') { setMsg('المتصفح رفض الإشعارات — فعّلها من إعدادات الموقع في المتصفح وبعدين دوس تاني.'); return; }
-      const reg = await navigator.serviceWorker.ready;
+      // Register explicitly (don't rely on the install button having run)
+      // and wait for an ACTIVE worker: subscribing against a still-installing
+      // registration is a known cause of Chrome Android's
+      // "Registration failed - push service error" (AbortError).
+      let reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      await reg.update().catch(() => {});
+      if (!reg.active) {
+        const worker = reg.installing || reg.waiting;
+        if (worker) await new Promise((resolve) => {
+          const done = () => resolve();
+          worker.addEventListener('statechange', () => { if (worker.state === 'activated' || worker.state === 'redundant') done(); });
+          setTimeout(done, 5000);
+        });
+        reg = await navigator.serviceWorker.ready;
+      }
       const key = state.pushPublicKey;
       if (!key) { setMsg('مفتاح الإشعارات مش جاهز من السيرفر لسه.'); return; }
       const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4));
-      const appKey = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+      const appKey = Uint8Array.from(raw, (c) => c.charCodeAt(0)).buffer;
+      const subscribe = () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
       let sub = await reg.pushManager.getSubscription();
       if (sub) {
         const existingKey = sub.options?.applicationServerKey;
         const same = existingKey && btoa(String.fromCharCode(...new Uint8Array(existingKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === key;
-        if (!same) { await sub.unsubscribe(); sub = null; }
+        if (!same) { await sub.unsubscribe().catch(() => {}); sub = null; await new Promise((r) => setTimeout(r, 800)); }
       }
-      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+      if (!sub) {
+        try { sub = await subscribe(); }
+        catch (firstError) {
+          // Stale FCM registration on the device: drop any half-registered
+          // subscription, give the push service a moment, retry once.
+          const stale = await reg.pushManager.getSubscription().catch(() => null);
+          if (stale) await stale.unsubscribe().catch(() => {});
+          await new Promise((r) => setTimeout(r, 1200));
+          try { sub = await subscribe(); }
+          catch { throw firstError; }
+        }
+      }
       await act('subscribePush', { subscription: sub.toJSON() });
       setMsg('إشعارات الطلبات الجديدة اتفعّلت على الجهاز ده ✓ هتوصلك حتى لو قفلت التاب. (كل جهاز عايز تنبيه يفعّلها مرة من إدارته.)');
     } catch (e) {
-      setMsg(`ما اتفعّلتش: ${e.message}. التنبيه لسه شغال طول ما صفحة الإدارة مفتوحة.`);
+      setMsg(`ما اتفعّلتش (${e.name || 'خطأ'}: ${e.message}). اقفل التاب وافتحه ودوس تاني، ولو كررت جرّب من كروم مباشرة مش من جوه تطبيق تاني. التنبيه لسه شغال طول ما صفحة الإدارة مفتوحة.`);
     } finally { setBusy(false); }
   };
   return <div>
