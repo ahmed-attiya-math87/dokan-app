@@ -1,0 +1,33 @@
+name: unzip-dokan
+on:
+  push:
+    branches: [main]
+    paths: ['dokan-app.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply push fix
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/dokan-x && mkdir -p /tmp/dokan-x
+          unzip -o -q dokan-app.zip -d /tmp/dokan-x
+          find /tmp/dokan-x -type f | sort
+          for p in components/DokanApp.js lib/push.js public/manifest.json public/sw.js; do
+            src="$(find /tmp/dokan-x -type f -path "*/$p" | sort | head -n 1)"
+            if [ -z "$src" ]; then src="$(find /tmp/dokan-x -type f -name "$(basename "$p")" | sort | head -n 1)"; fi
+            test -n "$src"
+            mkdir -p "$(dirname "$p")"
+            cp "$src" "$p"
+          done
+          rm -f dokan-app.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components/DokanApp.js lib/push.js public/manifest.json public/sw.js dokan-app.zip
+          git commit -m "Apply push fix from dokan-app.zip"
+          git push
