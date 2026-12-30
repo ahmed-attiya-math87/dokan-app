@@ -443,6 +443,7 @@ function Admin({ state, store, act, newOrders }) {
   const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, whatsappCode: '', description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '', currentPin: '' });
   const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
   const [couponMsg, setCouponMsg] = useState('');
+  const [settingsMsg, setSettingsMsg] = useState('');
   const [period, setPeriod] = useState(30);
   const [postText, setPostText] = useState('');
   const [postWhen, setPostWhen] = useState('');
@@ -549,7 +550,11 @@ function Admin({ state, store, act, newOrders }) {
         {' '}<button onClick={() => act('deleteProduct', { id: p.id })}>حذف</button></p>)}
     </div>
 
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); const d = await act('updateSettings', settings).catch(() => null); if (d) setSettings((x) => ({ ...x, currentPin: '', whatsappCode: '', _codeHint: '' })); }}>
+    <form className="card" noValidate onSubmit={async (e) => { e.preventDefault(); setSettingsMsg('');
+      if (whatsappChangedUi && !String(settings.whatsappCode || '').trim()) { setSettingsMsg('ما اتحفظش: غيّرت رقم الواتساب، فلازم تطلب كود تأكيد للرقم الجديد وتكتبه في خانة «اكتب كود الرقم الجديد» قبل الحفظ.'); return; }
+      if (sensitiveChangedUi && !String(settings.currentPin || '').trim()) { setSettingsMsg('ما اتحفظش: تغيير رقم الواتساب أو أرقام الدفع محتاج الرقم السري الحالي للمتجر — اكتبه في خانة «الرقم السري الحالي» قبل الحفظ.'); return; }
+      try { const d = await act('updateSettings', settings); if (d) { setSettings((x) => ({ ...x, currentPin: '', whatsappCode: '', _codeHint: '' })); setSettingsMsg('اتحفظت بيانات المتجر ✓'); } }
+      catch (err) { setSettingsMsg(`ما اتحفظش: ${err.message}`); } }}>
       <h2>بيانات المتجر والدفع</h2>
       <div className="grid form-grid">
         <label>اسم المتجر<input value={settings.name} onChange={(e) => setSettings({ ...settings, name: e.target.value })} /></label>
@@ -560,17 +565,18 @@ function Admin({ state, store, act, newOrders }) {
           <p className="muted">اطلب كود وابعه لنفسك واتساب على الرقم الجديد واكتبه هنا قبل الحفظ. ده تأكيد عملي مجاني ضد الغلطات والتكرار، مش إثبات ملكية رسمي زي OTP المدفوعة — اللي يشوف الكود يقدر يكتبه.</p>
           <button type="button" onClick={async () => { const d = await act('requestWhatsappCode', { whatsapp: settings.whatsapp }).catch(() => null); if (d) setSettings((x) => ({ ...x, _codeHint: d.code })); }}>اطلب كود للرقم الجديد</button>
           {settings._codeHint && <p>كودك: <strong dir="ltr">{settings._codeHint}</strong> · <a target="_blank" rel="noreferrer" href={`https://wa.me/${settings.whatsapp.replace(/\D/g, '').replace(/^0/, '20')}?text=${encodeURIComponent(`كود تأكيد رقم متجري على دكان: ${settings._codeHint}`)}`}>ابعت الكود لنفسي واتساب</a></p>}
-          <label>اكتب كود الرقم الجديد<input required inputMode="numeric" dir="ltr" value={settings.whatsappCode} onChange={(e) => setSettings({ ...settings, whatsappCode: e.target.value })} /></label></div>
+          <label>اكتب كود الرقم الجديد<input inputMode="numeric" dir="ltr" value={settings.whatsappCode} onChange={(e) => setSettings({ ...settings, whatsappCode: e.target.value })} /></label></div>
         </>}
         {sensitiveChangedUi && <div className="card"><strong>تأكيد بالرقم السري</strong>
           <p className="muted">غيّرت رقم الواتساب أو أرقام الدفع — دي أرقام الطلبات والفلوس، فالحفظ محتاج رقمك السري الحالي{whatsappChangedUi ? ' + كود الرقم الجديد اللي فوق' : ''}.</p>
-          <label>الرقم السري الحالي للمتجر<input required type="password" autoComplete="current-password" value={settings.currentPin} onChange={(e) => setSettings({ ...settings, currentPin: e.target.value })} /></label></div>}
+          <label>الرقم السري الحالي للمتجر<input type="password" autoComplete="current-password" value={settings.currentPin} onChange={(e) => setSettings({ ...settings, currentPin: e.target.value })} /></label></div>}
         <label>رسوم التوصيل<input type="number" value={settings.deliveryFee} onChange={(e) => setSettings({ ...settings, deliveryFee: e.target.value })} /></label>
         <label>رقم فودافون كاش<input value={settings.vodafone} onChange={(e) => setSettings({ ...settings, vodafone: e.target.value })} /></label>
         <label>حساب إنستاباي<input value={settings.instapay} onChange={(e) => setSettings({ ...settings, instapay: e.target.value })} /></label>
         <label>وصف المتجر<input value={settings.description} onChange={(e) => setSettings({ ...settings, description: e.target.value })} /></label>
         <label>عمولة المسوّقين الافتراضية للمتجر<span className="row"><select value={settings.affiliateCommissionType} onChange={(e) => setSettings({ ...settings, affiliateCommissionType: e.target.value })}><option value="percent">نسبة % من قيمة الطلب</option><option value="amount">جنيه ثابت/طلب</option></select><input type="number" placeholder="مثال 10" value={settings.affiliateCommissionValue} onChange={(e) => setSettings({ ...settings, affiliateCommissionValue: e.target.value })} /></span></label>
       </div>
+      {settingsMsg && <p className={settingsMsg.startsWith('اتحفظت') ? 'notice' : 'alert'} role="alert">{settingsMsg}</p>}
       <button className="primary">حفظ</button>
     </form>
 
@@ -692,7 +698,7 @@ function OrderRow({ o, act }) {
       <input placeholder="رقم التتبع" value={ship.trackingNumber} onChange={(e) => setShip({ ...ship, trackingNumber: e.target.value })} />
       <input placeholder="رابط تتبع الشركة" dir="ltr" value={ship.trackingUrl} onChange={(e) => setShip({ ...ship, trackingUrl: e.target.value })} />
       <input placeholder="التوصيل المتوقع" value={ship.expected} onChange={(e) => setShip({ ...ship, expected: e.target.value })} />
-      <button onClick={() => act('updateOrder', { id: o.id, shipment: ship })}>حفظ الشحنة</button>
+      <button onClick={() => act('updateOrder', { id: o.id, shipment: { carrier: ship.carrier, trackingNumber: ship.trackingNumber, trackingUrl: ship.trackingUrl, expected: ship.expected } })}>حفظ الشحنة</button>
     </div>
   </article>;
 }

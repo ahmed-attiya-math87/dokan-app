@@ -314,7 +314,10 @@ export async function POST(req) {
         const o = state.orders.find((x) => x.id === a.id && x.storeId === s.id);
         if (!o) return err('الطلب مش موجود', 404);
         const wasCancelled = ['cancelled', 'returned'].includes(unifiedStatus(o));
-        const newStatus = a.status || a.shipment?.status;
+        // Status changes only via explicit a.status. Saving shipment details
+        // must never reset status: the client form may carry a stale
+        // shipment.status (e.g. 'new') from when the row first mounted.
+        const newStatus = a.status;
         if (newStatus) {
           if (!ORDER_STATUSES.includes(newStatus)) return err('حالة الطلب مش صحيحة');
           o.status = newStatus;
