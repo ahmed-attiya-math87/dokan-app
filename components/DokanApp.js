@@ -258,6 +258,12 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
   const total = subtotal - discount + (store.settings.deliveryFee || 0);
   const add = (id, d) => setCart((c) => { const p = products.find((x) => x.id === id); const cap = p?.stock != null ? p.stock : 999; return { ...c, [id]: Math.min(cap, Math.max(0, (c[id] || 0) + d)) }; });
   const suggestions = products.filter((p) => !cart[p.id]).slice(0, 3);
+  useEffect(() => {
+    const code = new URLSearchParams(location.search).get('coupon');
+    if (code) { setCheckout((c) => ({ ...c, couponCode: code.toUpperCase() }));
+      act('validateCoupon', { handle: store.handle, code }).then((d) => setCoupon(d.coupon)).catch(() => {}); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.handle]);
 
   const productCard = (p) => (
     <article key={p.id} className="card product">
@@ -280,11 +286,12 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
 
   if (done) {
     const totalLabel = checkout.paymentMethod === 'cod' ? 'الإجمالي عند الاستلام' : `الإجمالي (${PAYMENT_LABEL[checkout.paymentMethod]})`;
-    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من ${store.name.startsWith('متجر') ? store.name : 'متجر ' + store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\n${totalLabel}: ${money(done.total)}\nالاسم: ${checkout.customerName}\nموبايل العميل: ${checkout.customerPhone}\nالعنوان: ${checkout.address}\nالدفع: ${PAYMENT_LABEL[checkout.paymentMethod]}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
+    const msg = encodeURIComponent(`طلب جديد رقم ${done.number} من ${store.name.startsWith('متجر') ? store.name : 'متجر ' + store.name}\n${cartItems.map((x) => `- ${x.p.name} × ${x.qty}`).join('\n')}\n${totalLabel}: ${money(done.total)}\nالاسم: ${checkout.customerName}\nموبايل العميل: ${checkout.customerPhone}\nالعنوان: ${checkout.address}\nالدفع: ${PAYMENT_LABEL[checkout.paymentMethod]}${coupon ? `\nكوبون الخصم: ${coupon.code} (-${money(discount)})` : ''}${marketer ? `\nعن طريق المسوّق: ${marketer.name} (${marketer.code})` : ''}`);
     return <section className="card narrow"><h2>طلبك اتسجل ✅</h2>
       <p>رقم الطلب: <strong>{done.number}</strong> — احفظه عشان تتتبع الشحنة وتقيّم.</p>
       <p>الإجمالي: {money(done.total)}</p>
-      <a className="wa big btn" target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${msg}`}>ابعت الطلب واتساب للبائع</a>
+      <p className="warn">خطوة أخيرة مهمة: دوس الزر اللي تحت عشان تنبيه الطلب يوصل للبائع على واتساب فورًا.</p>
+      <a className="wa big btn" target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${msg}`}>🔔 ابعت تنبيه الطلب واتساب للبائع</a>
       <ReviewForm act={act} /></section>;
   }
 
@@ -491,6 +498,23 @@ function Admin({ state, store, act, newOrders }) {
     {products.length === 0 && <p className="warn">متجرك لسه مش ظاهر في دليل المتاجر عشان ما فيهوش منتجات. ضيف أول منتج وهيظهر للعملاء.</p>}
     {store.whatsappVerified === false && <VerifyWhatsapp store={store} act={act} />}
     <PushButton state={state} act={act} />
+    {(() => { const start = new Date(); start.setHours(0,0,0,0);
+      const today = orders.filter((o) => new Date(o.createdAt) >= start && !['cancelled','returned'].includes(o.status));
+      const deliveredToday = today.filter((o) => o.status === 'delivered');
+      const salesToday = today.reduce((a,o)=>a+o.total,0);
+      const profitToday = deliveredToday.reduce((a,o)=>a+o.total-o.items.reduce((x,i)=>x+(i.cost||0)*i.qty,0),0);
+      const pendingToday = today.filter((o)=>o.status!=='delivered').reduce((a,o)=>a+o.total,0);
+      const unpaidToday = today.filter((o)=>!o.paid).reduce((a,o)=>a+o.total,0);
+      const reportText = `تقرير ${store.name} اليوم ${start.toLocaleDateString('ar-EG')}\nطلبات اليوم: ${today.length}\nمبيعات اليوم: ${money(salesToday)}\nطلبات مسلّمة: ${deliveredToday.length}${store.pro ? `\nصافي ربح المسلّم: ${money(profitToday)}` : ''}\nقيمة لسه ما اتسلّمتش: ${money(pendingToday)}\nلسه ما اتحصلش: ${money(unpaidToday)}\nرابط المتجر: ${storeUrl}`;
+      return <div className="card"><h2>📊 تقرير اليوم</h2>
+        <p>طلبات اليوم: <strong>{today.length}</strong> · مبيعات اليوم: <strong>{money(salesToday)}</strong> · مسلّم: <strong>{deliveredToday.length}</strong>{store.pro ? <> · صافي ربح المسلّم: <strong>{money(profitToday)}</strong></> : ' · صافي الربح ضمن برو'}</p>
+        <p>لسه ما اتسلّمش: {money(pendingToday)} · لسه ما اتحصلش: {money(unpaidToday)}</p>
+        <div className="row"><button onClick={() => navigator.clipboard.writeText(reportText)}>نسخ تقرير اليوم</button>
+        <a target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${encodeURIComponent(reportText)}`}>ابعت التقرير لنفسي واتساب</a></div>
+        <h3>🔔 تنبيه الطلبات على واتساب</h3>
+        <p className="muted">عند كل طلب، العميل بيظهر له زر «ابعت تنبيه الطلب واتساب للبائع» بيفتح واتساب على رقمك {store.whatsapp} برسالة جاهزة برقم الطلب والإجمالي وبيانات العميل — مجاني ومن غير أي بوت. التنبيه التلقائي من غير ما العميل يدوس محتاج WhatsApp API مدفوعة، فالبديل المجاني المضمون هو إشعارات Push اللي فوق + زر العميل ده.</p>
+        <a target="_blank" rel="noreferrer" href={`https://wa.me/${store.whatsapp}?text=${encodeURIComponent(`تجربة تنبيه طلبات ${store.name} على دكان 🔔 لو وصلتك الرسالة دي، تنبيه الواتساب شغال على رقمك.`)}`}>جرّب تنبيه الواتساب على رقمي</a>
+      </div>; })()}
     {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
     {low.length > 0 && <div className="card"><h2>تنبيه مخزون</h2>{low.map((p) => <p key={p.id}>{p.name}: فاضل {p.stock} <button onClick={() => act('restock', { id: p.id, qty: 10 })}>+10</button></p>)}</div>}
 
@@ -602,7 +626,8 @@ function Admin({ state, store, act, newOrders }) {
       <h2>كوبونات خصم {store.pro ? '' : '(برو)'}</h2>
       {!store.pro && <p className="warn">انت على الخطة المجانية — الكوبونات ميزة برو. دوس «إضافة كوبون» وهيظهر لك الشرح، أو اشترك من صفحة الأسعار.</p>}
       {couponMsg && <p className={couponMsg.includes('✓') ? 'notice' : 'alert'}>{couponMsg}</p>}
-      {coupons.map((c) => <p key={c.id}>{c.code}: {c.type === 'percent' ? `${c.value}%` : money(c.value)} · اتستخدم {c.used || 0} <button type="button" onClick={() => act('deleteCoupon', { id: c.id })}>حذف</button></p>)}
+      <div className="chips">{[['WELCOME10','percent',10],['SALE20','percent',20],['خصم50','amount',50]].map(([code,type,value]) => <button type="button" key={code} className="chip" onClick={() => setCoupon({ code, type, value, minSubtotal: '', maxUses: '', expiresAt: '' })}>جاهز: {code}</button>)}</div>
+      {coupons.map((c) => { const link = `${storeUrl}?coupon=${encodeURIComponent(c.code)}`; return <p key={c.id}>{c.code}: {c.type === 'percent' ? `${c.value}%` : money(c.value)} · اتستخدم {c.used || 0}{c.maxUses ? `/${c.maxUses}` : ''}{c.expiresAt ? ` · ينتهي ${c.expiresAt}` : ''} <button type="button" onClick={() => navigator.clipboard.writeText(link)}>نسخ رابط الخصم</button> <a target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`خصم ${c.type === 'percent' ? c.value + '%' : money(c.value)} من ${store.name} بكود ${c.code} — اطلب من هنا وهيتطبق تلقائيًا: ${link}`)}`}>شاركه واتساب</a> <button type="button" onClick={() => act('deleteCoupon', { id: c.id })}>حذف</button></p>; })}
       <div className="grid form-grid">
         <label>الكود<input dir="ltr" value={coupon.code} onChange={(e) => setCoupon({ ...coupon, code: e.target.value })} /></label>
         <label>النوع<select value={coupon.type} onChange={(e) => setCoupon({ ...coupon, type: e.target.value })}><option value="percent">نسبة %</option><option value="amount">مبلغ</option></select></label>
