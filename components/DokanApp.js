@@ -248,6 +248,7 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef, landingProd
   const [checkout, setCheckout] = useState({ customerName: '', customerPhone: '', address: '', paymentMethod: 'cod', couponCode: '' });
   const [coupon, setCoupon] = useState(null);
   const [done, setDone] = useState(null);
+  const [checkoutMsg, setCheckoutMsg] = useState('');
   const [cat, setCat] = useState('الكل');
   const [q, setQ] = useState('');
   const cats = ['الكل', ...new Set(products.map((p) => p.category || 'عام'))];
@@ -336,10 +337,19 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef, landingProd
       {shown.length === 0 && <p className="muted">مفيش منتجات مطابقة.</p>}
 
       {cartItems.length > 0 && (
-        <form className="card" id="checkout" onSubmit={async (e) => {
-          e.preventDefault();
-          const d = await act('placeOrder', { handle: store.handle, ref: marketer ? refCode : undefined, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => null);
-          if (d) setDone(d.order);
+        <form className="card" id="checkout" noValidate onSubmit={async (e) => {
+          e.preventDefault(); setCheckoutMsg('');
+          const missing = [];
+          if (!checkout.customerName.trim()) missing.push('الاسم');
+          const phoneDigits = checkout.customerPhone.replace(/\D/g, '');
+          if (!phoneDigits) missing.push('رقم الموبايل');
+          else if (!/^01[0125]\d{8}$/.test(phoneDigits) && !/^20(10|11|12|15)\d{8}$/.test(phoneDigits)) missing.push('رقم موبايل صحيح (11 رقم يبدأ بـ01)');
+          if (!checkout.address.trim()) missing.push('العنوان');
+          if (missing.length) { setCheckoutMsg(`الطلب ما اتأكدش: اكتب ${missing.join(' و')} عشان نكمّل.`); return; }
+          try {
+            const d = await act('placeOrder', { handle: store.handle, ref: marketer ? refCode : undefined, ...checkout, couponCode: coupon?.code, items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) });
+            if (d) setDone(d.order);
+          } catch (err) { setCheckoutMsg(`الطلب ما اتأكدش: ${err.message}`); }
         }}>
           <h2>السلة وإتمام الطلب</h2>
           {cartItems.map((x) => <p key={x.p.id}>{x.p.name} × {x.qty} = {money(x.p.price * x.qty)}</p>)}
@@ -360,6 +370,7 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef, landingProd
           {checkout.paymentMethod === 'vodafone' && <p>حوّل على فودافون كاش: <strong>{store.settings.vodafone}</strong> <button type="button" onClick={() => navigator.clipboard.writeText(store.settings.vodafone)}>نسخ</button></p>}
           {checkout.paymentMethod === 'instapay' && <p>حوّل إنستاباي: <strong>{store.settings.instapay}</strong> <button type="button" onClick={() => navigator.clipboard.writeText(store.settings.instapay)}>نسخ</button></p>}
           <p>المجموع {money(subtotal)} − خصم {money(discount)} + توصيل {money(store.settings.deliveryFee)} = <strong>{money(total)}</strong></p>
+          {checkoutMsg && <p className="alert" role="alert">{checkoutMsg}</p>}
           <button className="primary big">أكّد الطلب</button>
         </form>
       )}
@@ -466,6 +477,7 @@ function Admin({ state, store, act, newOrders }) {
   const [settings, setSettings] = useState({ name: store.name, whatsapp: store.whatsapp, whatsappConfirm: store.whatsapp, whatsappCode: '', description: store.settings.description, deliveryFee: store.settings.deliveryFee, vodafone: store.settings.vodafone, instapay: store.settings.instapay, affiliateCommissionType: store.settings.affiliateCommissionType || 'percent', affiliateCommissionValue: store.settings.affiliateCommissionValue || '', currentPin: '' });
   const [coupon, setCoupon] = useState({ code: '', type: 'percent', value: '', minSubtotal: '', maxUses: '', expiresAt: '' });
   const [couponMsg, setCouponMsg] = useState('');
+  const [productMsg, setProductMsg] = useState('');
   const [settingsMsg, setSettingsMsg] = useState('');
   const [period, setPeriod] = useState(30);
   const [postText, setPostText] = useState('');
@@ -560,7 +572,13 @@ function Admin({ state, store, act, newOrders }) {
       {store.pro && orders.length > 0 && <button onClick={exportCsv}>تصدير الطلبات إكسل (CSV)</button>}
     </div>
 
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); await act('saveProduct', product).catch(() => {}); setProduct({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' }); }}>
+    <form className="card" noValidate onSubmit={async (e) => { e.preventDefault(); setProductMsg('');
+      const price = Number(product.price); const compare = product.comparePrice === '' || product.comparePrice == null ? null : Number(product.comparePrice);
+      if (!String(product.name || '').trim()) { setProductMsg('المنتج ما اتحفظش: اكتب اسم المنتج.'); return; }
+      if (!price || price <= 0) { setProductMsg('المنتج ما اتحفظش: السعر لازم يكون أكبر من صفر.'); return; }
+      if (compare != null && compare <= price) { setProductMsg('المنتج ما اتحفظش: «السعر قبل الخصم» لازم يكون أكبر من سعر البيع، وإلا شيله وسيبه فاضي.'); return; }
+      try { await act('saveProduct', product); setProduct({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' }); setProductMsg('اتحفظ المنتج ✓'); }
+      catch (err) { setProductMsg(`المنتج ما اتحفظش: ${err.message}`); } }}>
       <h2>{product.id ? 'تعديل منتج' : 'إضافة منتج'}</h2>
       <div className="grid form-grid">
         <label>الاسم<input required value={product.name} onChange={(e) => setProduct({ ...product, name: e.target.value })} /></label>
@@ -575,6 +593,7 @@ function Admin({ state, store, act, newOrders }) {
         {product.image && <img src={product.image} alt="معاينة" style={{ maxWidth: 120, borderRadius: 10 }} />}
         <label>الوصف<input value={product.description} onChange={(e) => setProduct({ ...product, description: e.target.value })} /></label>
       </div>
+      {productMsg && <p className={productMsg.startsWith('اتحفظ') ? 'notice' : 'alert'} role="alert">{productMsg}</p>}
       <button className="primary">حفظ المنتج</button>
     </form>
 

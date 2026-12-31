@@ -325,7 +325,9 @@ export async function POST(req) {
           commissionType: a.commissionType === 'amount' ? 'amount' : 'percent',
           commissionValue: Math.max(0, Number(a.commissionValue) || 0),
         };
-        if (!data.name || data.price <= 0) return err('اكتب اسم المنتج وسعر صحيح');
+        if (!data.name) return err('اكتب اسم المنتج');
+        if (!data.price || data.price <= 0) return err('السعر لازم يكون أكبر من صفر');
+        if (data.comparePrice != null && data.comparePrice <= data.price) return err('السعر قبل الخصم لازم يكون أكبر من سعر البيع، وإلا سيبه فاضي');
         if (existing) Object.assign(existing, data);
         else state.products.unshift({ id: uid(), storeId: s.id, createdAt: now(), ...data });
         await saveState(state); return ok({ state: publicState(state, auth) });
