@@ -15,7 +15,7 @@ export async function POST(req) {
   try {
     const { action, token, ...a } = await req.json();
     const auth = verifyToken(token);
-    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || []; state.marketers = state.marketers || []; state.pushSubscriptions = state.pushSubscriptions || [];
+    const state = await loadState(); state.pendingVerifications = state.pendingVerifications || []; state.subscriptionRequests = state.subscriptionRequests || []; state.marketers = state.marketers || []; state.pushSubscriptions = state.pushSubscriptions || []; state.abandonedCarts = state.abandonedCarts || [];
     const storeByHandle = (h) => state.stores.find((s) => s.handle === String(h || '').toLowerCase().trim());
     const myStore = () => auth?.role === 'seller' ? state.stores.find((s) => s.id === auth.storeId) : null;
     const requireSeller = () => { const s = myStore(); if (!s) throw new Error('لازم تسجل دخول كبائع الأول'); return s; };
@@ -171,6 +171,7 @@ export async function POST(req) {
         };
         for (const i of items) { const p = state.products.find((x) => x.id === i.productId); if (p.stock != null) p.stock -= i.qty; }
         state.orders.unshift(order);
+        state.abandonedCarts = state.abandonedCarts.filter((c) => !(c.storeId === store.id && c.customerPhone === order.customerPhone));
         await saveState(state);
         // Free Web Push to the seller's devices (works with the tab closed).
         // Awaited so serverless doesn't kill it; failures never fail the order.
@@ -188,6 +189,40 @@ export async function POST(req) {
           }
         }
         return ok({ order: { number: order.number, total: order.total, affiliate: affiliate ? { name: affiliate.name, code: affiliate.code } : null } });
+      }
+
+      case 'saveAbandonedCart': {
+        const store = storeByHandle(a.handle);
+        if (!store) return err('المتجر مش موجود', 404);
+        if (!validEgyptPhone(a.customerPhone)) return err('رقم الموبايل مش صحيح');
+        if (!Array.isArray(a.items) || !a.items.length) return err('السلة فاضية');
+        const items = [];
+        for (const item of a.items.slice(0, 50)) {
+          const prod = state.products.find((x) => x.id === item.productId && x.storeId === store.id && x.active !== false);
+          if (!prod) continue;
+          const qty = Math.min(999, Math.max(1, parseInt(item.qty) || 1));
+          items.push({ productId: prod.id, name: prod.name, price: prod.price, qty });
+        }
+        if (!items.length) return err('مفيش منتجات متاحة في السلة');
+        const phone = cleanPhone(a.customerPhone);
+        const cartKey = String(a.cartKey || '').slice(0, 80) || phone;
+        const subtotal = items.reduce((sum, i) => sum + i.price * i.qty, 0);
+        const existing = state.abandonedCarts.find((c) => c.storeId === store.id && c.cartKey === cartKey);
+        const data = { storeId: store.id, cartKey, customerName: String(a.customerName || '').trim().slice(0, 120),
+          customerPhone: phone, address: String(a.address || '').trim().slice(0, 300), items, subtotal,
+          total: subtotal + (store.settings.deliveryFee || 0), updatedAt: now() };
+        if (existing) Object.assign(existing, data);
+        else state.abandonedCarts.unshift({ id: uid(), createdAt: now(), ...data });
+        const cutoff = Date.now() - 30 * 864e5;
+        state.abandonedCarts = state.abandonedCarts.filter((c) => new Date(c.updatedAt || c.createdAt).getTime() >= cutoff).slice(0, 200);
+        await saveState(state);
+        return ok({ saved: true });
+      }
+
+      case 'dismissAbandonedCart': {
+        const s = requireSeller();
+        state.abandonedCarts = state.abandonedCarts.filter((c) => !(c.id === a.id && c.storeId === s.id));
+        await saveState(state); return ok({ state: publicState(state, auth) });
       }
 
       case 'track': {

@@ -36,7 +36,7 @@ function ConfirmButton({ label, confirmText, className, disabled, onConfirm }) {
   </>;
 }
 
-export default function DokanApp({ initialHandle = null, joinRef = null, affiliateRef = null }) {
+export default function DokanApp({ initialHandle = null, joinRef = null, affiliateRef = null, landingProductId = null }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -151,7 +151,7 @@ export default function DokanApp({ initialHandle = null, joinRef = null, affilia
       {tab === 'pricing' && <><Pricing state={state} myStore={myStore} act={act} goCreate={() => setTab('create')} /><OwnerPanel state={state} act={act} isOwner={isOwner} onAuth={() => setAuthTick((t) => t + 1)} /></>}
       {tab === 'track' && <Track />}
       {tab === 'store' && store && (
-        <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} affiliateRef={affiliateRef} />
+        <StoreView state={state} store={store} cart={cart} setCart={setCart} act={act} affiliateRef={affiliateRef} landingProductId={landingProductId} />
       )}
       {tab === 'store' && !store && <p className="alert">المتجر ده مش موجود. <a href="/">ارجع للمتاجر</a></p>}
       {tab === 'admin' && (
@@ -230,7 +230,7 @@ function SellerLogin({ act, onDone }) {
   );
 }
 
-function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
+function StoreView({ state, store, cart, setCart, act, affiliateRef, landingProductId = null }) {
   const [refCode, setRefCode] = useState('');
   useEffect(() => {
     const fromUrl = affiliateRef || new URLSearchParams(location.search).get('ref') || '';
@@ -251,7 +251,8 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
   const [cat, setCat] = useState('الكل');
   const [q, setQ] = useState('');
   const cats = ['الكل', ...new Set(products.map((p) => p.category || 'عام'))];
-  const shown = products.filter((p) => (cat === 'الكل' || p.category === cat) && (!q || p.name.includes(q)));
+  const landingProduct = landingProductId ? products.find((p) => p.id === landingProductId) : null;
+  const shown = landingProduct ? [landingProduct] : products.filter((p) => (cat === 'الكل' || p.category === cat) && (!q || p.name.includes(q)));
   const cartItems = Object.entries(cart).map(([id, qty]) => ({ p: products.find((x) => x.id === id), qty })).filter((x) => x.p && x.qty > 0);
   const subtotal = cartItems.reduce((s, x) => s + x.p.price * x.qty, 0);
   const discount = coupon ? (coupon.type === 'percent' ? Math.round(subtotal * coupon.value / 100) : Math.min(coupon.value, subtotal)) : 0;
@@ -264,6 +265,25 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
       act('validateCoupon', { handle: store.handle, code }).then((d) => setCoupon(d.coupon)).catch(() => {}); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.handle]);
+
+  // Abandoned-cart recovery: once the customer typed a valid mobile and has
+  // items, quietly save the incomplete checkout for the seller (debounced).
+  // Silent on purpose: failures must never disturb checkout.
+  useEffect(() => {
+    if (done || !cartItems.length) return;
+    const digits = checkout.customerPhone.replace(/\D/g, '');
+    if (!/^01[0125]\d{8}$/.test(digits) && !/^20(10|11|12|15)\d{8}$/.test(digits)) return;
+    const keyName = `dokan-cartkey-${store.handle}`;
+    let cartKey = localStorage.getItem(keyName);
+    if (!cartKey) { cartKey = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem(keyName, cartKey); }
+    const t = setTimeout(() => {
+      api('saveAbandonedCart', { handle: store.handle, cartKey, customerName: checkout.customerName,
+        customerPhone: checkout.customerPhone, address: checkout.address,
+        items: cartItems.map((x) => ({ productId: x.p.id, qty: x.qty })) }).catch(() => {});
+    }, 2000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkout.customerName, checkout.customerPhone, checkout.address, JSON.stringify(cart), done, store.handle]);
 
   const productCard = (p) => (
     <article key={p.id} className="card product">
@@ -304,12 +324,14 @@ function StoreView({ state, store, cart, setCart, act, affiliateRef }) {
           <p className="chips"><span>✓ دفع عند الاستلام</span><span>✓ توصيل {money(store.settings.deliveryFee)}</span><span>✓ طلب واتساب</span>{avg && <span>★ {avg} ({reviews.length} تقييم)</span>}</p>
         </div>
       </div>
+      {landingProduct && <p className="notice">🛍️ صفحة منتج واحد من {store.name} — دوس + وكمّل طلبك تحت، أو <a href={`/s/${store.handle}`}>شوف كل منتجات المتجر</a></p>}
+      {landingProductId && !landingProduct && <p className="alert">المنتج ده مش متاح دلوقتي. <a href={`/s/${store.handle}`}>شوف باقي منتجات المتجر</a></p>}
       {marketer && <p className="notice">🤝 انت بتتسوق عن طريق المسوّق <strong>{marketer.name}</strong> — طلبك هيتسجل باسمه.</p>}
-      <input className="search" placeholder="دوّر على منتج…" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="chips">{cats.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{c}</button>)}</div>
-      {offers.length > 0 && <><div className="section-head"><h2>عروض المتجر</h2><span className="tag">خصومات</span></div><div className="offers-strip">{offers.map(productCard)}</div></>}
-      {popular.length > 0 && <><div className="section-head"><h2>الأكثر طلبًا عندنا</h2><span className="tag gold">الأكثر مبيعًا</span></div><div className="grid">{popular.map(productCard)}</div></>}
-      <div className="section-head"><h2>كل المنتجات</h2></div>
+      {!landingProduct && <input className="search" placeholder="دوّر على منتج…" value={q} onChange={(e) => setQ(e.target.value)} />}
+      {!landingProduct && <div className="chips">{cats.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{c}</button>)}</div>}
+      {!landingProduct && offers.length > 0 && <><div className="section-head"><h2>عروض المتجر</h2><span className="tag">خصومات</span></div><div className="offers-strip">{offers.map(productCard)}</div></>}
+      {!landingProduct && popular.length > 0 && <><div className="section-head"><h2>الأكثر طلبًا عندنا</h2><span className="tag gold">الأكثر مبيعًا</span></div><div className="grid">{popular.map(productCard)}</div></>}
+      <div className="section-head"><h2>{landingProduct ? landingProduct.name : 'كل المنتجات'}</h2></div>
       <div className="grid">{shown.map(productCard)}</div>
       {shown.length === 0 && <p className="muted">مفيش منتجات مطابقة.</p>}
 
@@ -437,6 +459,7 @@ function Admin({ state, store, act, newOrders }) {
   const reviews = state.reviews.filter((r) => r.storeId === store.id);
   const posts = state.marketingPosts.filter((m) => m.storeId === store.id);
   const marketers = (state.marketers || []).filter((m) => m.storeId === store.id);
+  const abandoned = (state.abandonedCarts || []).filter((c) => c.storeId === store.id);
   const low = products.filter((p) => p.stock != null && p.stock <= (p.lowStockAt || 5));
   const [product, setProduct] = useState({ name: '', price: '', comparePrice: '', cost: '', stock: '', category: 'عام', description: '', image: '', commissionType: 'percent', commissionValue: '' });
   const [marketerForm, setMarketerForm] = useState({ name: '', phone: '', code: '', commissionType: 'percent', commissionValue: '' });
@@ -519,9 +542,21 @@ function Admin({ state, store, act, newOrders }) {
     {due.length > 0 && <p className="notice">عندك {due.length} منشور تسويقي ميعاده جه</p>}
     {low.length > 0 && <div className="card"><h2>تنبيه مخزون</h2>{low.map((p) => <p key={p.id}>{p.name}: فاضل {p.stock} <button onClick={() => act('restock', { id: p.id, qty: 10 })}>+10</button></p>)}</div>}
 
+    {abandoned.length > 0 && <div className="card"><h2>🛒 سلات متروكة ({abandoned.length})</h2>
+      <p className="muted">عملاء بدأوا الطلب وكتبوا رقمهم وما كمّلوش. ابعتلهم رسالة جاهزة واتساب، ولو طلبوا هتختفي من هنا لوحدها.</p>
+      {abandoned.map((c) => { const msg = `أهلًا ${c.customerName || ''} 👋 لاحظنا إنك بدأت طلب من ${store.name} وما كمّلتوش:\n${c.items.map((i) => `- ${i.name} × ${i.qty}`).join('\n')}\nالإجمالي شامل التوصيل: ${money(c.total)}\nكمّل طلبك من هنا: ${storeUrl}\nولو محتاج مساعدة رد علينا هنا.`; return <article key={c.id} className="order">
+        <p><strong>{c.customerName || 'عميل'}</strong> · {c.customerPhone}{c.address ? ` · ${c.address}` : ''}</p>
+        <p>{c.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(c.total)} · آخر تحديث {new Date(c.updatedAt || c.createdAt).toLocaleString('ar-EG')}</p>
+        <div className="row">
+          <a className="wa btn" target="_blank" rel="noreferrer" href={`https://wa.me/${c.customerPhone}?text=${encodeURIComponent(msg)}`}>ابعت رسالة استرجاع واتساب</a>
+          <button onClick={() => navigator.clipboard.writeText(msg)}>نسخ الرسالة</button>
+          <button onClick={() => act('dismissAbandonedCart', { id: c.id })}>إخفاء</button>
+        </div></article>; })}
+    </div>}
+
     <div className="card"><h2>الطلبات</h2>
       {orders.length === 0 && <p className="muted">لسه مفيش طلبات. شارك رابط متجرك.</p>}
-      {orders.map((o) => <OrderRow key={o.id} o={o} act={act} />)}
+      {orders.map((o) => <OrderRow key={o.id} o={o} act={act} allOrders={orders} />)}
       {store.pro && orders.length > 0 && <button onClick={exportCsv}>تصدير الطلبات إكسل (CSV)</button>}
     </div>
 
@@ -547,7 +582,7 @@ function Admin({ state, store, act, newOrders }) {
       {products.map((p) => <p key={p.id}>{p.name} — {money(p.price)}{p.stock != null ? ` · مخزون ${p.stock}` : ''}
         {' '}<button onClick={() => setProduct(p)}>تعديل</button>
         {' '}<button onClick={() => act('saveProduct', { ...p, active: p.active === false })}>{p.active === false ? 'إظهار' : 'تعليم خلصان/إخفاء'}</button>
-        {' '}<button onClick={() => act('deleteProduct', { id: p.id })}>حذف</button></p>)}
+        {' '}<button onClick={() => navigator.clipboard.writeText(`${location.origin}/s/${store.handle}/p/${p.id}`)}>نسخ رابط صفحة المنتج</button>{' '}<a target="_blank" rel="noreferrer" href={`/s/${store.handle}/p/${p.id}`}>افتحها</a>{' '}<button onClick={() => act('deleteProduct', { id: p.id })}>حذف</button></p>)}
     </div>
 
     <form className="card" noValidate onSubmit={async (e) => { e.preventDefault(); setSettingsMsg('');
@@ -675,13 +710,18 @@ function Admin({ state, store, act, newOrders }) {
   </section>;
 }
 
-function OrderRow({ o, act }) {
+function OrderRow({ o, act, allOrders = [] }) {
   const [ship, setShip] = useState(o.shipment);
   const [msg, setMsg] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const history = allOrders.filter((x) => x.id !== o.id && x.customerPhone === o.customerPhone && ['delivered','returned','cancelled'].includes(x.status));
+  const deliveredCount = history.filter((x) => x.status === 'delivered').length;
+  const deliveryRate = history.length ? Math.round(deliveredCount / history.length * 100) : null;
+
   return <article className="order">
     <p><strong>طلب {o.number}</strong> — {o.customerName} · {o.customerPhone} · {o.address}</p>
     <p>{o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')} · الإجمالي {money(o.total)} · {PAYMENT_LABEL[o.paymentMethod] || o.paymentMethod} {o.paid ? '· مدفوع ✓' : ''}</p>
+    <p>{deliveryRate == null ? <span className="muted">📦 عميل جديد عندك — مفيش سجل استلام سابق</span> : <>📦 نسبة استلام العميل عندك: <strong>{deliveryRate}٪</strong> <span className="muted">(استلم {deliveredCount} من {history.length} طلب سابق منتهي)</span></>}</p>
     {o.affiliate && <p>🤝 عن طريق المسوّق <strong>{o.affiliate.name}</strong> ({o.affiliate.code}) · عمولته: <strong>{money(o.affiliate.commission)}</strong> {o.affiliate.paid ? '· اتدفعت ✓' : o.status === 'delivered' ? '· مستحقة دلوقتي' : '· تستحق بعد التسليم'}
       {!o.affiliate.paid && <ConfirmButton label="علّم العمولة مدفوعة" confirmText={`تعليم عمولة طلب ${o.number} (${money(o.affiliate.commission)}) كمدفوعة لـ${o.affiliate.name}؟`} onConfirm={() => act('markCommissionPaid', { orderId: o.id })} />}</p>}
     <div className="row">
