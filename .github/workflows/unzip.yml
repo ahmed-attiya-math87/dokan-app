@@ -1,0 +1,39 @@
+name: Unzip update
+on:
+  push:
+    branches: [main]
+    paths: [dokan-app.zip]
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          rm -rf /tmp/extract
+          mkdir -p /tmp/extract
+          unzip -q dokan-app.zip -d /tmp/extract
+          for f in components/DokanApp.js app/api/dokan/route.js; do
+            if [ -f "/tmp/extract/$f" ]; then
+              src="/tmp/extract/$f"
+            elif [ -f "/tmp/extract/dokan-app/$f" ]; then
+              src="/tmp/extract/dokan-app/$f"
+            else
+              src=$(find /tmp/extract -type f -path "*/$f" | head -n 1)
+            fi
+            if [ -z "${src:-}" ] || [ ! -f "$src" ]; then
+              echo "Missing $f in dokan-app.zip"
+              find /tmp/extract -type f | head -n 100
+              exit 1
+            fi
+            mkdir -p "$(dirname "$f")"
+            cp "$src" "$f"
+          done
+          rm dokan-app.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components/DokanApp.js app/api/dokan/route.js dokan-app.zip
+          git commit -m "Apply fixes from dokan-app.zip"
+          git push
